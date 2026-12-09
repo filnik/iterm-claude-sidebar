@@ -2,6 +2,24 @@
 
 ## The panel
 
+### There is no Claude in View > Toolbelt
+
+The script has not started: the Homebrew cask links it into AutoLaunch but cannot start it, and iTerm2 lists the
+panel only once the script has registered it.
+
+**Solution:** start it from **Scripts > AutoLaunch > claude_panel.py**, or quit and reopen iTerm2. If **Claude**
+still does not appear, read the output of `claude_panel.py` in **Scripts > Manage > Console**, and check that
+**Settings > General > Magic > Enable Python API** is on.
+
+### The Toolbelt also shows Profiles, or does not open
+
+iTerm2 shows its Profiles tool when you never picked Toolbelt tools. The first start of the panel unticks it and
+opens the Toolbelt. It does neither if no window opened within 2 minutes, or if it could not read iTerm2's
+settings, and later starts change nothing.
+
+**Solution:** untick **Profiles** in **View > Toolbelt**, and open the Toolbelt with **View > Toolbelt > Show
+Toolbelt** (⇧⌘B).
+
 ### The panel says "No Claude sessions in this window"
 
 The panel matches sessions to the front window's tabs by terminal, using the list from `claude agents --json`.
@@ -119,8 +137,8 @@ The cask replaces the link you made to the formula.
 ### What does the panel send, and to whom?
 
 No telemetry. It calls `gh pr view` for the branches it shows, which talks to GitHub, and reads the board URL if
-you set one. Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`, `curl` and the Claude Code
-and Codex transcripts. Details: [local server](development.md#local-server).
+you set one. Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`, `curl`, `defaults` (two iTerm2
+settings, read at start) and the Claude Code and Codex transcripts. Details: [local server](development.md#local-server).
 
 ### Can other programs read my sessions through the panel?
 
@@ -132,4 +150,5 @@ can read that token, as they can read your transcripts.
 ### How do I remove it?
 
 Run `brew uninstall --cask iterm-claude-sidebar`, which stops the panel and deletes its AutoLaunch link. With a
-clone, delete the link, restart iTerm2 and delete the clone. See [Uninstall](guide/setup.md#uninstall).
+clone, delete the link, restart iTerm2 and delete the clone. iTerm2 keeps **Claude** in **View > Toolbelt** until
+you delete its registry of script tools. See [Uninstall](guide/setup.md#uninstall).

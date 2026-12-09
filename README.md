@@ -31,21 +31,28 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 
 ## Install
 
-```sh
-brew install --cask filnik/tap/iterm-claude-sidebar
-```
+1. Install the panel, which links its launcher into iTerm2's AutoLaunch folder:
 
-The cask links the launcher into iTerm2's AutoLaunch folder. Without Homebrew, clone the repository to any folder
-and link the launcher from there:
+   ```sh
+   brew install --cask filnik/tap/iterm-claude-sidebar
+   ```
 
-```sh
-git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
-mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
-ln -s ~/iterm-claude-sidebar/claude_panel.py "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
-```
+   Without Homebrew, clone the repository to any folder and link the launcher from there:
 
-Start it once from **Scripts > AutoLaunch > claude_panel.py** (iTerm2 starts it by itself from then on) and open
-**View > Toolbelt > Show Toolbelt**. More: [setup](docs/guide/setup.md).
+   ```sh
+   git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
+   mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
+   ln -s ~/iterm-claude-sidebar/claude_panel.py "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
+   ```
+
+2. **Start it once**: **Scripts > AutoLaunch > claude_panel.py**, or quit and reopen iTerm2. Homebrew cannot
+   start it for you, and until it runs there is no **Claude** in iTerm2's menus. iTerm2 starts it by itself at
+   every launch from then on.
+3. The first start opens the Toolbelt with the panel. If you never picked Toolbelt tools, it also hides
+   **Profiles**, which iTerm2 shows by default. Later, show or hide the Toolbelt with **View > Toolbelt > Show
+   Toolbelt** (⇧⌘B) and pick its tools in **View > Toolbelt**. The panel is not in **Settings**.
+
+More: [setup](docs/guide/setup.md).
 
 ## Update
 
@@ -63,10 +70,14 @@ optional; copy [`config.example.toml`](config.example.toml) to start. Changes ap
 
 - The server listens on `127.0.0.1` only, and every request needs a secret token that only iTerm2 gets.
 - No telemetry. The only network traffic is `gh pr view` to GitHub, and the board URL if you set one.
-- Locally it runs `claude`, `ps`, `lsof`, `git`, `gh` and `curl`, and reads Claude Code and Codex transcripts.
+- Locally it runs `claude`, `ps`, `lsof`, `git`, `gh`, `curl` and `defaults` (to read two iTerm2 settings at
+  start), and reads Claude Code and Codex transcripts.
 - Details: [local server](docs/development.md#local-server). Vulnerabilities: [SECURITY.md](SECURITY.md).
 
 ## FAQ
+
+**There is no Claude in View > Toolbelt.** The panel has not started yet: Homebrew links it but cannot start it.
+**Solution:** start it from **Scripts > AutoLaunch > claude_panel.py**, or quit and reopen iTerm2.
 
 **The panel says "No Claude sessions in this window".** It matches sessions to the front window's tabs by
 terminal. **Solution:** check that `claude agents --json` lists them, or set `claude` in the config.

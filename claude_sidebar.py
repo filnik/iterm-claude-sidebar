@@ -31,6 +31,13 @@ DEFAULT_PORT = 47321
 # iTerm scripts do not get the login shell's PATH
 SEARCH_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 ACTIVATE_HEADER = "x-claude-sidebar"
+TOOL_ID = "io.github.filnik.claude-sidebar"
+DEFAULTS = "/usr/bin/defaults"
+ITERM_DOMAIN = "com.googlecode.iterm2"
+SETTING_TIMEOUT = 3
+# seconds the first start waits for a window, which the Toolbelt's menu items need
+WINDOW_WAIT = 120
+WINDOW_POLL = 1
 
 STRINGS = {
     "en": {
@@ -973,14 +980,69 @@ async def serve(app, token):
     return await asyncio.start_server(handle, "127.0.0.1", port)
 
 
+async def iterm_setting(key):
+    """One of iTerm2's settings as `defaults read` prints it: "" when it is not set, None when it cannot be read."""
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            DEFAULTS, "read", ITERM_DOMAIN, key, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), SETTING_TIMEOUT)
+    except (OSError, TimeoutError):
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except ProcessLookupError:
+                pass
+        return None
+    if proc.returncode == 0:
+        return out.decode("utf-8", "replace").strip()
+    return "" if b"does not exist" in err else None
+
+
+def has_tool(registry):
+    """Whether `defaults read` text of iTerm2's NoSyncDynamicTools has the panel's key, quoted or not."""
+    return re.search(rf'^\s*"?{re.escape(TOOL_ID)}"?\s*=', registry, re.M) is not None
+
+
+async def open_toolbelt(connection, hide_profiles):
+    """Shows the Toolbelt of the front window and, with hide_profiles, unticks the Profiles tool. The menu items
+    need a window, so each waits up to WINDOW_WAIT seconds for one. Never fails: what it cannot do is printed to
+    the script's Console, and the setup guide has the manual steps."""
+    import iterm2
+    menu = iterm2.MainMenu
+    wanted = ({"Toolbelt.Profiles": False} if hide_profiles else {}) | {"Show Toolbelt": True}
+    for item, ticked in wanted.items():
+        try:
+            deadline = time.monotonic() + WINDOW_WAIT
+            state = await menu.async_get_menu_item_state(connection, item)
+            while state.checked != ticked and not state.enabled and time.monotonic() < deadline:
+                await asyncio.sleep(WINDOW_POLL)
+                state = await menu.async_get_menu_item_state(connection, item)
+            if state.checked != ticked:
+                await menu.async_select_menu_item(connection, item)
+                if (await menu.async_get_menu_item_state(connection, item)).checked != ticked:
+                    raise RuntimeError("the menu item did not change")
+        except Exception as error:  # the panel works without it, so it must not stop the script
+            print(f"Could not set {item!r}, set it in View > Toolbelt: {error!r}")
+
+
 async def main(connection):
     import iterm2
     app = await iterm2.async_get_app(connection)
     # a new secret at each start: only iTerm2, which gets the URL, can reach the server
     token = secrets.token_urlsafe()
     await serve(app, token)
+    # iTerm2 ticks a newly registered tool by itself, next to Profiles when the user never picked tools; so the
+    # first start also opens the Toolbelt and, in that case, drops Profiles to show the panel alone. Registering
+    # adds the panel to NoSyncDynamicTools, so read it before; a setting that cannot be read means "not first".
+    registry = await iterm_setting("NoSyncDynamicTools")
+    first_start = registry is not None and not has_tool(registry)
+    tools_never_picked = first_start and await iterm_setting("ToolbeltTools") == ""
     await iterm2.tool.async_register_web_view_tool(
-        connection, "Claude", "io.github.filnik.claude-sidebar", False, f"http://127.0.0.1:{CONFIG['port']}/{token}/")
+        connection, "Claude", TOOL_ID, False, f"http://127.0.0.1:{CONFIG['port']}/{token}/")
+    if first_start:
+        await open_toolbelt(connection, hide_profiles=tools_never_picked)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@
 | `.github/dependabot.yml` | Weekly updates of the GitHub Actions, which the CI pins by commit SHA |
 
 The panel uses only the standard library and the `iterm2` module. It calls `/usr/bin/git`, `/bin/ps`,
-`/usr/sbin/lsof` and `/usr/bin/curl` by these paths, and `claude` and `gh` as configured.
+`/usr/sbin/lsof`, `/usr/bin/curl` and `/usr/bin/defaults` by these paths, and `claude` and `gh` as configured.
 
 ## Tests
 
@@ -40,6 +40,24 @@ cached one in between. A snapshot:
 
 Every command is killed after 10 seconds. Caches that no snapshot used are dropped every 10 minutes. An exception
 becomes `Panel error: …` with the function and line, instead of stopping the script.
+
+## First start
+
+After it starts the server and before it registers the panel, `main()` reads iTerm2's settings with
+`defaults read com.googlecode.iterm2`:
+
+- `NoSyncDynamicTools`, iTerm2's registry of script tools: without the panel's identifier
+  (`io.github.filnik.claude-sidebar`) as a key, this is the first start. Registering adds it, so later starts,
+  and reinstalls, are not first starts.
+- Only on the first start, `ToolbeltTools`, the ticked tools: unset means the user never picked any, and iTerm2
+  shows Profiles by default.
+
+A setting that cannot be read (`defaults` fails, is missing or takes more than 3 seconds) counts as "not the first
+start", so a slow machine never changes a Toolbelt the user set up. Registering a new tool ticks it by itself. On
+the first start `open_toolbelt()` then unticks **View > Toolbelt > Profiles** (only if `ToolbeltTools` was unset)
+and ticks **Show Toolbelt**, through the main menu items `Toolbelt.Profiles` and `Show Toolbelt` of the iTerm2 API.
+These items are disabled with no window open, so each step waits up to 2 minutes for one. A step that still fails,
+or leaves the item unchanged, is printed to the script's Console and skipped; the panel works all the same.
 
 ## Live reload
 

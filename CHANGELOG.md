@@ -6,8 +6,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- The first start opens the Toolbelt with the panel and, if you never picked Toolbelt tools, unticks the Profiles
+  tool that iTerm2 shows by default. It waits up to 2 minutes for a window; later starts leave the Toolbelt as you
+  set it.
+
 ### Changed
 
+- The README's install steps say that the panel must be started once, from **Scripts > AutoLaunch** or by
+  reopening iTerm2, and where to find it: **View > Toolbelt**, not **Settings**. The FAQ covers a missing
+  **Claude** item and the Profiles tool, and the uninstall steps how to remove **Claude** from
+  **View > Toolbelt**.
 - Homebrew installs a cask instead of a formula: `brew install --cask filnik/tap/iterm-claude-sidebar` links the
   launcher into iTerm2's AutoLaunch folder, `brew upgrade` stops the panel and links the new version, and
   `brew uninstall` stops the panel and deletes the link. A `claude_panel.py` the cask did not make is left alone.

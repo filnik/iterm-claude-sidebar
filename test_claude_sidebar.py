@@ -1,9 +1,11 @@
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
 import string
+import sys
 import tempfile
 import time
 import unittest
@@ -49,6 +51,58 @@ def write_config(folder, text):
     with open(path, "w") as f:
         f.write(text)
     return path
+
+
+def fake_iterm2(checked, broken=None, disabled=None):
+    """An iterm2 module whose main menu has the items of `checked` (identifier -> ticked). An item of `disabled`
+    stays disabled, as with no window open, for that many queries; the item `broken` fails. It records the items
+    read and selected and the tools registered."""
+    log = {"asked": [], "selected": [], "registered": []}
+    disabled = dict(disabled or {})
+
+    class MainMenu:
+        @staticmethod
+        async def async_get_menu_item_state(connection, identifier):
+            log["asked"].append(identifier)
+            if identifier == broken:
+                raise RuntimeError("BAD_IDENTIFIER")
+            enabled = disabled.get(identifier, 0) <= 0
+            disabled[identifier] = disabled.get(identifier, 0) - 1
+            return SimpleNamespace(checked=checked[identifier], enabled=enabled)
+
+        @staticmethod
+        async def async_select_menu_item(connection, identifier):
+            if disabled.get(identifier, 0) >= 0:
+                raise RuntimeError("DISABLED")
+            log["selected"].append(identifier)
+            checked[identifier] = not checked[identifier]
+
+    async def get_app(connection):
+        return "app"
+
+    async def register(connection, name, identifier, reveal, url):
+        log["registered"].append((name, identifier))
+
+    return SimpleNamespace(MainMenu=MainMenu, async_get_app=get_app,
+                           tool=SimpleNamespace(async_register_web_view_tool=register)), log
+
+
+def start(settings, checked, broken=None, disabled=None, wait=60):
+    """Runs main() against a fake iTerm2 whose settings come from `settings` (key -> `defaults read` text, None when
+    it cannot be read); returns the log and what the script printed."""
+    module, log = fake_iterm2(checked, broken, disabled)
+
+    async def serve(app, token):
+        return None
+
+    async def setting(key):
+        return settings.get(key, "")
+    out = io.StringIO()
+    with mock.patch.dict(sys.modules, iterm2=module), mock.patch.object(claude_sidebar, "serve", serve), \
+            mock.patch.object(claude_sidebar, "iterm_setting", setting), \
+            mock.patch.multiple(claude_sidebar, WINDOW_WAIT=wait, WINDOW_POLL=0), contextlib.redirect_stdout(out):
+        asyncio.run(claude_sidebar.main("connection"))
+    return log, out.getvalue()
 
 
 class SidebarTest(unittest.TestCase):
@@ -409,6 +463,64 @@ stages = ["Plan", "Code"]
             self.assertIs(claude_sidebar.live(), claude_sidebar)
             self.assertEqual(asyncio.run(claude_sidebar.snapshot(None)), {"error": "SyntaxError: bad"})
         self.assertEqual(len(reloads), 1)
+
+
+    def test_first_start_opens_the_toolbelt_without_the_default_profiles_tool(self):
+        log, _ = start({}, {"Toolbelt.Profiles": True, "Show Toolbelt": False})
+        self.assertEqual(log["registered"], [("Claude", claude_sidebar.TOOL_ID)])
+        self.assertEqual(log["selected"], ["Toolbelt.Profiles", "Show Toolbelt"])
+
+    def test_first_start_keeps_the_tools_the_user_picked_and_an_open_toolbelt(self):
+        log, _ = start({"ToolbeltTools": "(\n    Profiles\n)"}, {"Toolbelt.Profiles": True, "Show Toolbelt": True})
+        self.assertEqual(log["asked"], ["Show Toolbelt"])
+        self.assertEqual(log["selected"], [])
+
+    def test_later_starts_and_unreadable_settings_leave_the_toolbelt_alone(self):
+        url = 'URL = "http://127.0.0.1:47321/x/";'
+        for registry in (f'{{\n    "io.github.filnik.claude-sidebar" =     {{\n        {url}\n    }};\n}}',
+                         f'{{\n    io.github.filnik.claude-sidebar = {{ {url} }};\n}}', None):
+            log, _ = start({"NoSyncDynamicTools": registry}, {})
+            self.assertEqual(log["registered"], [("Claude", claude_sidebar.TOOL_ID)])
+            self.assertEqual(log["asked"], [])
+        log, _ = start({"NoSyncDynamicTools": f'{{\n    "io.github.filnik.claude-sidebar.dev" = {{ {url} }};\n}}'},
+                       {"Toolbelt.Profiles": False, "Show Toolbelt": False})
+        self.assertEqual(log["selected"], ["Show Toolbelt"])
+
+    def test_first_start_waits_for_a_window_and_says_when_none_came(self):
+        log, _ = start({}, {"Toolbelt.Profiles": False, "Show Toolbelt": False}, disabled={"Show Toolbelt": 2})
+        self.assertEqual(log["asked"], ["Toolbelt.Profiles"] + ["Show Toolbelt"] * 4)
+        self.assertEqual(log["selected"], ["Show Toolbelt"])
+        log, printed = start({}, {"Toolbelt.Profiles": False, "Show Toolbelt": False}, disabled={"Show Toolbelt": 99},
+                             wait=0)
+        self.assertEqual(log["selected"], [])
+        self.assertIn("'Show Toolbelt'", printed)
+
+    def test_a_menu_item_that_fails_does_not_stop_the_start_or_the_other_item(self):
+        log, printed = start({}, {"Show Toolbelt": False}, broken="Toolbelt.Profiles")
+        self.assertEqual(log["selected"], ["Show Toolbelt"])
+        self.assertIn("'Toolbelt.Profiles'", printed)
+        log, printed = start({}, {"Toolbelt.Profiles": True}, broken="Show Toolbelt")
+        self.assertEqual(log["selected"], ["Toolbelt.Profiles"])
+        self.assertIn("View > Toolbelt", printed)
+
+    def test_iterm_setting_tells_an_unset_key_from_a_failed_read(self):
+        script = ('#!/bin/sh\ncase "$3" in\n  Set) echo "(\n    Claude\n)" ;;\n'
+                  '  Missing) echo "The domain/default pair of ($2, $3) does not exist" >&2; exit 1 ;;\n'
+                  '  Hang) exec sleep 5 ;;\n  *) echo "Could not read" >&2; exit 1 ;;\nesac\n')
+        with tempfile.TemporaryDirectory() as folder:
+            defaults = os.path.join(folder, "defaults")
+            with open(defaults, "w") as f:
+                f.write(script)
+            os.chmod(defaults, 0o755)
+            with mock.patch.multiple(claude_sidebar, DEFAULTS=defaults, SETTING_TIMEOUT=0.5):
+                self.assertEqual(asyncio.run(claude_sidebar.iterm_setting("Set")), "(\n    Claude\n)")
+                self.assertEqual(asyncio.run(claude_sidebar.iterm_setting("Missing")), "")
+                self.assertIsNone(asyncio.run(claude_sidebar.iterm_setting("Broken")))
+                started = time.monotonic()
+                self.assertIsNone(asyncio.run(claude_sidebar.iterm_setting("Hang")))
+                self.assertLess(time.monotonic() - started, 3)
+            with mock.patch.object(claude_sidebar, "DEFAULTS", os.path.join(folder, "absent")):
+                self.assertIsNone(asyncio.run(claude_sidebar.iterm_setting("Set")))
 
 
 if __name__ == "__main__":
