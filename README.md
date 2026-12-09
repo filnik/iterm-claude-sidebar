@@ -1,9 +1,9 @@
-<img src="docs/img/icon.png" alt="" width="96" align="right">
-
-# iterm-claude-sidebar
+# <img src="docs/img/icon.png" width="40" align="absmiddle" alt=""> iterm-claude-sidebar
 
 An iTerm2 Toolbelt panel that lists the Claude Code sessions of the front window, with their subagents, Codex
 runs, branch, pull request, listening ports and notifications.
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-0070BA?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/screenunix)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
@@ -83,9 +83,12 @@ More, including uninstall: [FAQ](docs/FAQ.md).
 
 ## Documentation and contributing
 
-[User guide](docs/README.md) (setup, cards, configuration, notifications, board) · [FAQ](docs/FAQ.md) ·
-[Development](docs/development.md) (layout, tests, live reload). Issues and small pull requests with a test are
-welcome; this is a one-maintainer project, so answers can take a while.
+- [User guide](docs/README.md): setup, cards, configuration, notifications, board
+- [FAQ](docs/FAQ.md)
+- [Development](docs/development.md): layout, tests, live reload
+
+Issues and small pull requests with a test are welcome; this is a one-maintainer project, so answers can take a
+while. The panel is free; if it helps you, you can [donate with PayPal](https://paypal.me/screenunix), any amount.
 
 ## License
 
