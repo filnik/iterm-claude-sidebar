@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 
 - The first start opens the Toolbelt with the panel and, if you never picked Toolbelt tools, unticks the Profiles
@@ -38,5 +40,6 @@ All notable changes to this project are documented in this file. The format is b
 - User guide, FAQ and development notes under `docs/`; unit tests and a read-only CI workflow; Dependabot
   updates for the pinned GitHub Actions.
 
-[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.2.0
 [0.1.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.1.0
