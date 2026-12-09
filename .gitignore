@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+# a personal config kept next to the code by mistake
+/config.toml

@@ -1,0 +1,988 @@
+#!/usr/bin/env python3
+"""iTerm2 toolbelt panel: the Claude Code sessions of the front window, with their running subagents and Codex runs,
+branch, PR and listening ports."""
+
+import asyncio
+import glob
+import hmac
+import importlib
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import sys
+import time
+import tomllib
+import traceback
+from datetime import datetime
+from urllib.parse import unquote
+
+TAIL_BYTES = 262144
+SUBAGENT_MAX_AGE = 2 * 3600
+GIT = "/usr/bin/git"
+PR_TTL = 120
+BOARD_TTL = 4
+RUN_TIMEOUT = 10
+PRUNE_EVERY = 600
+MAX_HEADERS = 100
+DEFAULT_PORT = 47321
+# iTerm scripts do not get the login shell's PATH
+SEARCH_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
+ACTIVATE_HEADER = "x-claude-sidebar"
+
+STRINGS = {
+    "en": {
+        "thinking": "thinking", "command": "command: {cmd}", "finished": "done",
+        "now": "now", "minutes": "{n}m", "hours": "{n}h", "days": "{n}d",
+        "error_at": "{error} ({where}, line {line})", "default_account": "default",
+        "loading": "Loading…", "agent": "Agent", "close": "Close", "mark_read": "Mark read",
+        "no_sessions": "No Claude sessions in this window", "panel_error": "Panel error: {error}",
+        "unreachable": "Panel not reachable",
+        "pr_open": "open", "pr_merged": "merged", "pr_closed": "closed", "pr_draft": "draft",
+    },
+    "it": {
+        "thinking": "ragiona", "command": "comando: {cmd}", "finished": "finito",
+        "now": "ora", "minutes": "{n}m", "hours": "{n}h", "days": "{n}g",
+        "error_at": "{error} ({where}, riga {line})", "default_account": "predefinito",
+        "loading": "Carico…", "agent": "Agente", "close": "Chiudi", "mark_read": "Letta",
+        "no_sessions": "Nessuna sessione Claude in questa finestra", "panel_error": "Errore del pannello: {error}",
+        "unreachable": "Pannello non raggiungibile",
+        "pr_open": "aperta", "pr_merged": "mergiata", "pr_closed": "chiusa", "pr_draft": "bozza",
+    },
+    "fr": {
+        "thinking": "réfléchit", "command": "commande : {cmd}", "finished": "terminé",
+        "now": "à l'instant", "minutes": "{n} min", "hours": "{n} h", "days": "{n} j",
+        "error_at": "{error} ({where}, ligne {line})", "default_account": "par défaut",
+        "loading": "Chargement…", "agent": "Agent", "close": "Fermer", "mark_read": "Lu",
+        "no_sessions": "Aucune session Claude dans cette fenêtre", "panel_error": "Erreur du panneau : {error}",
+        "unreachable": "Panneau injoignable",
+        "pr_open": "ouverte", "pr_merged": "fusionnée", "pr_closed": "fermée", "pr_draft": "brouillon",
+    },
+    "de": {
+        "thinking": "denkt nach", "command": "Befehl: {cmd}", "finished": "fertig",
+        "now": "jetzt", "minutes": "{n} Min.", "hours": "{n} Std.", "days": "{n} Tg.",
+        "error_at": "{error} ({where}, Zeile {line})", "default_account": "Standard",
+        "loading": "Wird geladen…", "agent": "Agent", "close": "Schließen", "mark_read": "Gelesen",
+        "no_sessions": "Keine Claude-Sitzungen in diesem Fenster", "panel_error": "Fehler im Panel: {error}",
+        "unreachable": "Panel nicht erreichbar",
+        "pr_open": "offen", "pr_merged": "gemergt", "pr_closed": "geschlossen", "pr_draft": "Entwurf",
+    },
+}
+
+CONFIG_PATH = os.path.expanduser(os.environ.get("CLAUDE_SIDEBAR_CONFIG") or "~/.config/claude-sidebar/config.toml")
+
+
+def find_binary(configured, name):
+    """The configured path, else `name` on PATH or in SEARCH_DIRS, else None."""
+    if configured:
+        return os.path.expanduser(configured)
+    dirs = os.environ.get("PATH", "").split(os.pathsep) + [os.path.expanduser(d) for d in SEARCH_DIRS]
+    return shutil.which(name, path=os.pathsep.join(dirs))
+
+
+def board_settings(board):
+    """The [board] table, or None when it says neither where the board's JSON is nor how to find its process."""
+    if not board or not (board.get("url") or board.get("process")):
+        return None
+    return {
+        "url": str(board.get("url", "")),
+        "process": re.compile(board["process"]) if board.get("process") else None,
+        "path": str(board.get("path", "/state.json")),
+        "checkout_root": os.path.expanduser(str(board.get("checkout_root", ""))),
+        "stages": [str(s) for s in board.get("stages", [])],
+    }
+
+
+def settings(raw):
+    language = raw.get("language", "en")
+    language = language if isinstance(language, str) and language in STRINGS else "en"
+    accounts = [(str(a.get("label") or os.path.basename(str(a["config_dir"]).rstrip("/"))),
+                 os.path.expanduser(str(a["config_dir"]))) for a in raw.get("accounts", [])]
+    return {
+        "language": language,
+        "port": int(raw.get("port", DEFAULT_PORT)),
+        "accounts": accounts or [(STRINGS[language]["default_account"], os.path.expanduser("~/.claude"))],
+        "claude": find_binary(raw.get("claude"), "claude") or "claude",
+        "gh": find_binary(raw.get("gh"), "gh"),
+        "alerts_dir": os.path.expanduser(str(raw.get("alerts_dir", "~/.cache/claude-sidebar/alerts"))),
+        "statusline_dir": os.path.expanduser(str(raw.get("statusline_dir", "~/.cache/claude-sidebar/statusline"))),
+        "board": board_settings(raw.get("board")),
+        "error": "",
+    }
+
+
+def load_config(path):
+    """The TOML settings at path with defaults for what is missing; a file that cannot be used gives the defaults
+    and an error to show in the panel."""
+    try:
+        with open(path, "rb") as f:
+            return settings(tomllib.load(f))
+    except FileNotFoundError:
+        return settings({})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, re.error) as e:
+        return dict(settings({}), error=f"{path}: {e}")
+
+
+CONFIG = load_config(CONFIG_PATH)
+T = STRINGS[CONFIG["language"]]
+
+
+def parse(lines):
+    for line in lines:
+        try:
+            yield json.loads(line)
+        except ValueError:
+            pass
+
+
+def text_blocks(content):
+    if isinstance(content, str):
+        return [content]
+    return [b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") in ("text", "input_text")]
+
+
+def first_prompt(lines):
+    for entry in parse(lines):
+        if entry.get("type") != "user" or entry.get("isMeta"):
+            continue
+        for text in text_blocks(entry.get("message", {}).get("content")):
+            text = text.strip()
+            if text and not text.startswith("<"):
+                return " ".join(text.split())
+    return ""
+
+
+def last_model(entries):
+    for entry in reversed(entries):
+        model = entry.get("message", {}).get("model") if entry.get("type") == "assistant" else None
+        if model and not model.startswith("<"):
+            return model
+    return ""
+
+
+def describe_tool(name, args):
+    args = args if isinstance(args, dict) else {}
+    name = name.split("__")[-1] if name.startswith("mcp__") else name
+    if name == "Bash":
+        detail = args.get("description") or args.get("command", "")
+    elif name in ("Read", "Edit", "Write", "NotebookEdit"):
+        detail = os.path.basename(args.get("file_path") or args.get("notebook_path") or "")
+    else:
+        detail = next((args[k] for k in ("description", "skill", "pattern", "query", "url") if args.get(k)), "")
+    detail = " ".join(str(detail).split())
+    return f"{name}: {detail}" if detail else name
+
+
+def claude_step(entries):
+    """What a Claude transcript is doing right now: the pending tool, or thinking."""
+    for entry in reversed(entries):
+        kind = entry.get("type")
+        content = entry.get("message", {}).get("content")
+        if kind == "assistant" and isinstance(content, list):
+            uses = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+            return describe_tool(uses[-1].get("name", ""), uses[-1].get("input")) if uses else ""
+        if kind == "user":
+            return T["thinking"]
+    return ""
+
+
+def codex_task(entries):
+    for entry in entries:
+        payload = entry.get("payload", {})
+        if payload.get("type") != "message" or payload.get("role") != "user":
+            continue
+        for text in text_blocks(payload.get("content")):
+            text = text.strip()
+            if text and not text.startswith(("# AGENTS.md", "<")):
+                line = next(l for l in text.splitlines() if l.strip())
+                return line.strip().lstrip("#").strip()
+    return ""
+
+
+STRING = r'"(?:[^"\\]|\\.)*"'
+CMD = re.compile(rf'"?(?:cmd|command)"?\s*:\s*(\[\s*{STRING}(?:\s*,\s*{STRING})*\s*\]|{STRING})')
+
+
+def command_of(raw):
+    """The command in a Codex tool call's input: the string, or the last element of an argv array; None if none."""
+    match = CMD.search(raw)
+    if not match:
+        return None
+    text = re.findall(STRING, match.group(1))[-1]
+    try:
+        text = json.loads(text)
+    except ValueError:
+        text = text[1:-1]
+    return " ".join(text.split())
+
+
+def codex_step(entries):
+    pending = {}
+    last = last_cmd = ""
+    finished = False
+    for entry in entries:
+        payload = entry.get("payload", {})
+        kind = payload.get("type")
+        if kind in ("custom_tool_call", "function_call"):
+            raw = str(payload.get("input") or payload.get("arguments") or "")
+            cmd = command_of(raw)
+            if cmd is not None:
+                last_cmd = cmd
+            waits = "write_stdin" in raw and last_cmd
+            pending[payload.get("call_id")] = T["command"].format(cmd=last_cmd) if cmd is not None or waits else payload.get("name", "")
+        elif kind in ("custom_tool_call_output", "function_call_output"):
+            pending.pop(payload.get("call_id"), None)
+        elif kind == "task_complete":
+            finished = True
+        elif kind == "task_started":
+            finished = False
+            pending.clear()
+        if kind:
+            last = kind
+    if finished:
+        return T["finished"]
+    if pending:
+        return list(pending.values())[-1]
+    return T["thinking"] if last else ""
+
+
+def prompted_at(entries):
+    """Epoch of the user's last prompt or `!` line in the transcript tail, 0 if there is none."""
+    for entry in reversed(entries):
+        if entry.get("type") != "user" or entry.get("isMeta"):
+            continue
+        texts = text_blocks(entry.get("message", {}).get("content"))
+        human = (entry.get("origin") or {}).get("kind") == "human"
+        if human or any(t.startswith("<bash-input>") for t in texts):
+            try:
+                return datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
+            except (KeyError, ValueError):
+                return 0
+    return 0
+
+
+# kept across live reloads, so a prompt that left the transcript tail is not forgotten after an edit
+_prompts = globals().setdefault("_prompts", {})
+
+
+def last_prompt(session_id, entries):
+    """prompted_at, remembered per session so it never moves back when the prompt leaves the tail."""
+    _prompts[session_id] = max(_prompts.get(session_id, 0), prompted_at(entries))
+    return _prompts[session_id]
+
+
+def is_time(value):
+    return isinstance(value, int) or isinstance(value, float) and math.isfinite(value)
+
+
+def pending_alerts(iterm_id, since):
+    """The alerts a hook wrote for this iTerm session after `since`; the file goes once none is left, unless a hook
+    appended to it after it was read."""
+    path = os.path.join(CONFIG["alerts_dir"], iterm_id + ".jsonl")
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+            inode = os.fstat(f.fileno()).st_ino
+    except OSError:
+        return []
+    alerts = [a for a in parse(data.decode("utf-8", "replace").splitlines())
+              if isinstance(a, dict) and is_time(a.get("at")) and a["at"] > since]
+    if not alerts:
+        try:
+            stat = os.stat(path)
+            if (stat.st_ino, stat.st_size) == (inode, len(data)):
+                os.remove(path)
+        except OSError:
+            pass
+    return alerts
+
+
+def format_ago(seconds):
+    if seconds < 60:
+        return T["now"]
+    if seconds < 3600:
+        return T["minutes"].format(n=int(seconds // 60))
+    if seconds < 86400:
+        return T["hours"].format(n=int(seconds // 3600))
+    return T["days"].format(n=int(seconds // 86400))
+
+
+_cache = {}
+# cache keys used since the last prune
+_touched, _pruned = set(), {"at": 0}
+
+
+def prune_caches(now):
+    """Every PRUNE_EVERY seconds, drops the cache entries that no snapshot used since the last time."""
+    if now - _pruned["at"] < PRUNE_EVERY:
+        return
+    for cache in (_cache, _heads, _transcripts, _rollouts, _prs, _prompts):
+        for key in [k for k in cache if k not in _touched]:
+            del cache[key]
+    _touched.clear()
+    _pruned["at"] = now
+
+
+def read_tail(path):
+    """(entries of the last TAIL_BYTES, mtime), cached until the file changes."""
+    _touched.add(path)
+    stat = os.stat(path)
+    key = (stat.st_mtime, stat.st_size)
+    cached = _cache.get(path)
+    if cached and cached[0] == key:
+        return cached[1], stat.st_mtime
+    with open(path, "rb") as f:
+        f.seek(max(0, stat.st_size - TAIL_BYTES))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    entries = list(parse(lines[1:] if stat.st_size > TAIL_BYTES else lines))
+    _cache[path] = (key, entries)
+    return entries, stat.st_mtime
+
+
+_heads = {}
+
+
+def read_head(path, reader):
+    """reader's result on the first 400 lines, cached once it is not empty or all 400 lines are written."""
+    _touched.add(path)
+    if path not in _heads:
+        with open(path, "rb") as f:
+            lines = [f.readline().decode("utf-8", "replace") for _ in range(400)]
+        head = reader(lines)
+        if not head and not lines[-1].endswith("\n"):
+            return head
+        _heads[path] = head
+    return _heads[path]
+
+
+_transcripts = {}
+
+
+def transcript_path(config_dir, session_id):
+    path = _transcripts.get(session_id)
+    if not path or not os.path.exists(path):
+        found = glob.glob(os.path.join(config_dir, "projects", "*", session_id + ".jsonl"))
+        path = _transcripts[session_id] = found[0] if found else None
+    return path
+
+
+def subagents(transcript, now):
+    result = []
+    for meta_path in glob.glob(os.path.join(transcript[:-len(".jsonl")], "subagents", "*.meta.json")):
+        log_path = meta_path[:-len(".meta.json")] + ".jsonl"
+        try:
+            if now - os.path.getmtime(log_path) > SUBAGENT_MAX_AGE:
+                continue
+            with open(meta_path) as f:
+                meta = json.load(f)
+            if not isinstance(meta, dict) or meta.get("finished"):
+                continue
+            entries, mtime = read_tail(log_path)
+        except (OSError, ValueError):
+            continue
+        result.append({"kind": "agent", "title": meta.get("description", ""), "step": claude_step(entries),
+                       "idle": now - mtime})
+    return result
+
+
+def codex_runs(roots, rollout_of, now):
+    result = []
+    for root, started in roots:
+        path = rollout_of.get(root)
+        if path and os.path.exists(path):
+            entries, mtime = read_tail(path)
+            result.append({"kind": "codex", "title": read_head(path, lambda l: codex_task(parse(l))),
+                           "step": codex_step(entries), "idle": now - mtime})
+        else:
+            result.append({"kind": "codex", "title": "", "step": "", "idle": now - started})
+    return result
+
+
+async def run(*args, env=None, cwd=None, timeout=RUN_TIMEOUT):
+    """The command's stdout, or "" when it takes longer than timeout seconds (it is killed)."""
+    proc = await asyncio.create_subprocess_exec(
+        *args, env=env, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        return ""
+    return out.decode("utf-8", "replace")
+
+
+async def list_sessions(config_dir):
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=config_dir)
+    try:
+        return json.loads(await run(CONFIG["claude"], "agents", "--json", env=env) or "[]")
+    except ValueError:
+        return []
+
+
+async def processes():
+    """pid -> (ppid, tty, start epoch, command)."""
+    table = {}
+    for line in (await run("/bin/ps", "-A", "-o", "pid=,ppid=,tty=,lstart=,command=", env=dict(os.environ, LC_ALL="C"))).splitlines():
+        parts = line.split(None, 8)
+        if len(parts) < 9:
+            continue
+        try:
+            started = time.mktime(time.strptime(" ".join(parts[3:8]), "%a %b %d %H:%M:%S %Y"))
+        except ValueError:
+            started = time.time()
+        table[int(parts[0])] = (int(parts[1]), parts[2], started, parts[8])
+    return table
+
+
+def is_codex(command):
+    return re.search(r"(^|/)codex(\s|$)", command.split(" exec", 1)[0]) is not None and " exec" in command
+
+
+def children_of(table):
+    children = {}
+    for child, (parent, *_rest) in table.items():
+        children.setdefault(parent, []).append(child)
+    return children
+
+
+def codex_roots(table, pid):
+    """Topmost `codex exec` processes below pid, with their start time."""
+    children = children_of(table)
+    roots, stack = [], list(children.get(pid, []))
+    while stack:
+        current = stack.pop()
+        if is_codex(table[current][3]):
+            roots.append((current, table[current][2]))
+        else:
+            stack.extend(children.get(current, []))
+    return roots
+
+
+_rollouts = {}
+
+
+async def find_rollouts(table, roots):
+    """root codex pid -> rollout path, read with lsof from the codex process tree until one is open; the oldest
+    rollout (the run's own, not a sub-agent's) wins."""
+    for root in [r for r in _rollouts if r not in table]:
+        del _rollouts[root]
+    _touched.update(root for root, _ in roots)
+    missing = [root for root, _ in roots if root not in _rollouts]
+    if missing:
+        family = {}
+        for root in missing:
+            stack = [root]
+            while stack:
+                current = stack.pop()
+                family[current] = root
+                stack.extend(p for p, info in table.items() if info[0] == current)
+        out = await run("/usr/sbin/lsof", "-a", "-n", "-P", "-p", ",".join(map(str, family)), "-Fn")
+        current = None
+        for line in out.splitlines():
+            if line.startswith("p"):
+                current = family.get(int(line[1:]))
+            elif current is not None and line.startswith("n") and "/.codex/sessions/" in line and line.endswith(".jsonl"):
+                old = _rollouts.get(current)
+                if not old or os.path.basename(line[1:]) < os.path.basename(old):
+                    _rollouts[current] = line[1:]
+    return _rollouts
+
+
+def port_owners(table, pids):
+    """Process below each Claude pid -> that Claude pid. Claude's own internal ports are left out."""
+    children, owner = children_of(table), {}
+    for pid in pids:
+        stack = list(children.get(pid, []))
+        while stack:
+            current = stack.pop()
+            owner[current] = pid
+            stack.extend(children.get(current, []))
+    return owner
+
+
+def listening_ports(lsof_output, owner):
+    """`lsof -Fpn` output -> Claude pid -> sorted listening ports."""
+    result, current = {}, None
+    for line in lsof_output.splitlines():
+        if line.startswith("p"):
+            current = owner.get(int(line[1:]))
+        elif line.startswith("n") and current is not None:
+            result.setdefault(current, set()).add(int(line.rsplit(":", 1)[1]))
+    return {pid: sorted(ports) for pid, ports in result.items()}
+
+
+async def ports_by_session(table, pids):
+    owner = port_owners(table, pids)
+    if not owner:
+        return {}
+    out = await run("/usr/sbin/lsof", "-a", "-nP", "-iTCP", "-sTCP:LISTEN", "-p", ",".join(map(str, owner)), "-Fpn")
+    return listening_ports(out, owner)
+
+
+def work_dir(session):
+    """The repo the session works on, as a status-line script wrote it (sessions often start in a parent folder
+    and work on a checkout with absolute paths); the launch folder until that file exists."""
+    try:
+        with open(os.path.join(CONFIG["statusline_dir"], "repo-" + session["sessionId"])) as f:
+            return f.read().strip() or session["cwd"]
+    except OSError:
+        return session["cwd"]
+
+
+async def branch_of(cwd):
+    """The checked-out branch, or on a detached HEAD (a colleague's PR checked out as origin/x) the remote branch at HEAD."""
+    branch = (await run(GIT, "-C", cwd, "branch", "--show-current")).strip()
+    if branch:
+        return branch
+    remote = await run(GIT, "-C", cwd, "branch", "-r", "--points-at", "HEAD", "--format=%(refname:lstrip=3)")
+    return next((b for b in remote.split() if b != "HEAD"), "")
+
+
+PR_STATES = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
+_prs, _pr_tasks = {}, {}
+
+
+def pr_label(data):
+    if not data or "number" not in data:
+        return None
+    state = "draft" if data.get("isDraft") and data.get("state") == "OPEN" else PR_STATES.get(data.get("state"), "")
+    return {"number": data["number"], "state": state}
+
+
+async def load_pr(key):
+    cwd, branch = key
+    try:
+        data = pr_label(json.loads(await run(CONFIG["gh"], "pr", "view", "--json", "number,state,isDraft", "--", branch, cwd=cwd) or "null"))
+    except Exception:
+        data = None
+    finally:
+        _pr_tasks.pop(key, None)
+    _prs[key] = (time.time(), data)
+
+
+def cached_pr(cwd, branch, now):
+    """The branch's PR from a gh lookup run in the background at most every PR_TTL seconds; None without gh."""
+    if not CONFIG["gh"] or not branch or branch in ("main", "master"):
+        return None
+    key = (cwd, branch)
+    _touched.add(key)
+    at, pr = _prs.get(key, (0, None))
+    if now - at > PR_TTL and key not in _pr_tasks:
+        _pr_tasks[key] = asyncio.ensure_future(load_pr(key))
+    return pr
+
+
+_board = {"at": 0, "pid": None, "port": None, "failed": 0, "sessions": {}}
+
+
+def is_board(command, pattern):
+    return pattern.search(command) is not None
+
+
+def board_sessions(state, board):
+    """The board's JSON -> session id -> (stage label, checkout folder), each empty when the board has none.
+    The board's checkout wins over the status-line file."""
+    stages, result = board["stages"], {}
+    for a in state.get("agents", []):
+        if not a.get("sid"):
+            continue
+        stage = a.get("stage")
+        name = stages[stage] if isinstance(stage, int) and 0 <= stage < len(stages) else ""
+        where = os.path.join(board["checkout_root"], a["where"]) if a.get("where") else ""
+        result[a["sid"]] = (name, where if where and os.path.exists(os.path.join(where, ".git")) else "")
+    return result
+
+
+async def board_state(table, now):
+    """Each session's stage and checkout from the optional [board], read from its fixed URL or from a port its
+    process listens on: the lowest, then the next one each time the answer is not the board's JSON."""
+    board = CONFIG["board"]
+    if not board:
+        return {}
+    if now - _board["at"] < BOARD_TTL:
+        return _board["sessions"]
+    _board["at"] = now
+    url = board["url"]
+    if not url:
+        pid = next((p for p, info in table.items() if is_board(info[3], board["process"])), None)
+        if pid != _board["pid"] or not _board["port"]:
+            out = await run("/usr/sbin/lsof", "-a", "-nP", "-iTCP", "-sTCP:LISTEN", "-p", str(pid), "-Fpn") if pid else ""
+            ports = listening_ports(out, {pid: pid}).get(pid) or [None]
+            after = _board["failed"] if pid == _board["pid"] else 0
+            _board.update(pid=pid, port=next((p for p in ports if p and p > after), ports[0]))
+        url = f"http://127.0.0.1:{_board['port']}{board['path']}" if _board["port"] else ""
+    body = await run("/usr/bin/curl", "-s", "--max-time", "3", url) if url else ""
+    try:
+        _board["sessions"] = board_sessions(json.loads(body), board)
+    except (ValueError, AttributeError, TypeError):
+        _board.update(sessions={}, failed=_board["port"] or 0, port=None)
+    return _board["sessions"]
+
+
+_window = {"id": None}
+
+
+def session_name(name, profile, folder):
+    """The iTerm session name (often set by a tab-title hook) without its leading state emoji,
+    empty when it only repeats the profile or the folder."""
+    name = re.sub(r"^[^\w\s]+\s+", "", name or "").strip()
+    return "" if name in (profile, folder) else name
+
+
+async def front_window_ttys(app):
+    """tty -> (iTerm session id, session name, profile name), for the window in front (or the last one that was)."""
+    window = app.current_terminal_window
+    if window:
+        _window["id"] = window.window_id
+    window = window or next((w for w in app.terminal_windows if w.window_id == _window["id"]), None)
+    result = {}
+    for tab in window.tabs if window else []:
+        for session in tab.sessions:
+            tty, name, profile = await asyncio.gather(
+                *(session.async_get_variable(v) for v in ("tty", "autoName", "profileName")))
+            if tty:
+                result[os.path.basename(tty)] = (session.session_id, name, profile)
+    return result
+
+
+def focused_session(app):
+    """Id of the iTerm session the user is in: the current one of the key window, while iTerm is the active app."""
+    window = app.current_terminal_window if app.app_active else None
+    session = window.current_tab.current_session if window and window.current_tab else None
+    return session.session_id if session else None
+
+
+async def snapshot(app):
+    if CONFIG["error"] or _reload["error"]:
+        return {"error": CONFIG["error"] or _reload["error"]}
+    try:
+        return await collect(app)
+    except Exception as e:
+        frame = traceback.extract_tb(e.__traceback__)[-1]
+        return {"error": T["error_at"].format(error=f"{type(e).__name__}: {e}", where=frame.name, line=frame.lineno)}
+
+
+async def collect(app):
+    per_account, table, ttys = await asyncio.gather(
+        asyncio.gather(*(list_sessions(d) for _, d in CONFIG["accounts"])), processes(), front_window_ttys(app))
+    now = time.time()
+    focused = focused_session(app)
+    board = await board_state(table, now)
+    rows = []
+    for (account, config_dir), sessions in zip(CONFIG["accounts"], per_account):
+        _touched.update(s.get("sessionId") for s in sessions)
+        for session in sessions:
+            iterm = ttys.get(table.get(session.get("pid"), (0, ""))[1])
+            if not iterm:
+                continue
+            iterm_id, name, profile = iterm
+            stage, checkout = board.get(session["sessionId"], ("", ""))
+            cwd = checkout or work_dir(session)
+            folder = os.path.basename(cwd.rstrip("/")) or "~"
+            path = transcript_path(config_dir, session["sessionId"])
+            entries, mtime = read_tail(path) if path else ([], session["startedAt"] / 1000)
+            prompted = last_prompt(session["sessionId"], entries)
+            roots = codex_roots(table, session["pid"])
+            rollouts = await find_rollouts(table, roots) if roots else {}
+            rows.append({
+                "pid": session["pid"],
+                "cwd": cwd,
+                "stage": stage,
+                "status": session["status"],
+                "account": account,
+                "folder": folder,
+                "name": session_name(name, profile, folder),
+                "title": (read_head(path, first_prompt) if path else "") or session.get("name", ""),
+                "model": last_model(entries),
+                "step": claude_step(entries) if session["status"] == "busy" else "",
+                "ago": format_ago(now - mtime),
+                "started": session["startedAt"],
+                "iterm": iterm_id,
+                "alerts": [dict(a, ago=format_ago(now - a["at"]))
+                           for a in pending_alerts(iterm_id, now if iterm_id == focused else prompted)],
+                "workers": [dict(w, ago=format_ago(w["idle"]), stale=w["idle"] > 300)
+                            for w in (subagents(path, now) if path else []) + codex_runs(roots, rollouts, now)],
+            })
+    branches, ports = await asyncio.gather(
+        asyncio.gather(*(branch_of(r["cwd"]) for r in rows)), ports_by_session(table, [r["pid"] for r in rows]))
+    for row, branch in zip(rows, branches):
+        row.update(branch=branch, pr=cached_pr(row["cwd"], branch, now), ports=ports.get(row["pid"], []))
+    prune_caches(now)
+    return sorted(rows, key=lambda r: r["started"], reverse=True)
+
+
+PAGE_TEMPLATE = r"""<!doctype html>
+<html lang="__LANG__"><head><meta charset="utf-8"><title>Claude</title>
+<style>
+:root { --bg:#f6f6f7; --row:#ffffff; --row-hover:#ececef; --text:#1d1d1f; --muted:#6e6e73; --line:#dcdce0;
+        --busy:#d97757; --idle:#2f9e5b; --codex:#5b7fd9; --stale:#d1453b; --note:#b7791f; --note-bg:#fdf3dc; --merged:#8250df; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#1e1e1e; --row:#282829; --row-hover:#323234; --text:#e8e8ea; --muted:#8e8e93; --line:#3a3a3c;
+          --busy:#e8895f; --idle:#4cc77a; --codex:#7f9cf0; --stale:#f0625a; --note:#e0a83a; --note-bg:#3a3122; --merged:#a371f7; }
+}
+* { box-sizing:border-box; }
+body { margin:0; padding:8px; background:var(--bg); color:var(--text);
+       font:12px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+.card { padding:7px 8px; margin-bottom:5px; background:var(--row); border:1px solid var(--line); border-radius:8px; cursor:pointer; }
+.card:hover { background:var(--row-hover); }
+.line { display:grid; grid-template-columns:14px 1fr auto; gap:0 8px; align-items:center; }
+.title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+.sub { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.small { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.indent { grid-column:2 / 4; }
+.dot { width:10px; height:10px; border-radius:50%; }
+.busy > .line .dot { background:var(--busy); animation:pulse 1.2s ease-in-out infinite; }
+.idle > .line .dot { border:2px solid var(--idle); }
+.waiting > .line .dot { background:var(--stale); }
+.waiting { border-color:var(--stale); }
+.workers { margin-top:3px; padding-left:5px; }
+.worker { position:relative; padding:3px 0 3px 14px; }
+.worker::before { content:""; position:absolute; left:0; top:0; bottom:0; border-left:1px solid var(--line); }
+.worker:last-child::before { bottom:auto; height:11px; }
+.worker::after { content:""; position:absolute; left:0; top:11px; width:9px; border-top:1px solid var(--line); }
+.worker .dot { width:8px; height:8px; margin-left:1px; background:var(--busy); animation:pulse 1.2s ease-in-out infinite; }
+.worker.codex .dot { background:var(--codex); }
+.worker .title { font-weight:400; }
+.stale .dot { background:var(--stale) !important; animation:none; }
+.stale .when { color:var(--stale); font-weight:600; }
+@keyframes pulse { 50% { opacity:.35; } }
+.empty { color:var(--muted); padding:12px 4px; }
+.meta { display:flex; gap:6px; }
+.meta > span { flex:none; }
+.meta > .branch { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.stage { padding:0 5px; border:1px solid var(--line); border-radius:4px; color:var(--text); }
+.pr { font-weight:600; }
+.pr.open { color:var(--idle); }
+.pr.merged { color:var(--merged); }
+.pr.closed { color:var(--stale); }
+.right { display:flex; align-items:center; gap:5px; }
+.bubble { border:0; border-radius:9px; padding:1px 6px; background:var(--note); color:#fff; font-family:inherit; font-size:11px; font-weight:600; line-height:16px; cursor:pointer; }
+.card { position:relative; }
+.pop { position:absolute; top:24px; left:4px; right:4px; z-index:5; padding:8px 9px; border:1px solid var(--note);
+       border-radius:8px; background:var(--note-bg); box-shadow:0 6px 18px rgba(0,0,0,.3); overflow-wrap:anywhere; cursor:default; }
+.note + .note { margin-top:4px; padding-top:4px; border-top:1px solid var(--line); }
+.actions { display:flex; justify-content:flex-end; gap:6px; margin-top:7px; }
+.actions button { border:1px solid var(--line); border-radius:5px; padding:1px 8px; background:var(--row); color:var(--text);
+                  font-family:inherit; font-size:11px; cursor:pointer; }
+</style></head>
+<body><div id="list"></div>
+<script>
+const T = __STRINGS__;
+const list = document.getElementById("list");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const empty = text => `<div class="empty">${esc(text)}</div>`;
+list.innerHTML = empty(T.loading);
+const worker = w => `
+  <div class="line worker ${w.kind === "codex" ? "codex" : ""} ${w.stale ? "stale" : ""}" title="${esc(w.title)}">
+    <span class="dot"></span><span class="title">${esc(w.kind === "codex" ? "Codex" + (w.title ? ": " + w.title : "") : w.title || T.agent)}</span>
+    <span class="small when">${esc(w.ago)}</span>
+    <span class="small indent">${esc(w.step || "")}</span>
+  </div>`;
+// alerts stay on the server until the next prompt in that session; "mark read" hides them here before that
+let open = null, read = {};
+try { read = JSON.parse(localStorage.getItem("read") || "{}"); } catch (e) {}
+const unread = r => (r.alerts || []).filter(a => a.at > (read[r.iterm] || 0));
+const notes = (r, alerts) => open !== r.iterm || !alerts.length ? "" : `
+  <div class="pop">${alerts.map(a => `<div class="note"><span class="small">${esc(a.ago)}</span> ${esc(a.text)}</div>`).join("")}
+    <div class="actions"><button data-act="close">${esc(T.close)}</button>
+      <button data-act="read" data-last="${esc(Math.max(...alerts.map(a => a.at)))}">${esc(T.mark_read)}</button></div></div>`;
+let version = null, rows = null;
+function render() {
+  list.innerHTML = rows.length ? rows.map(r => { const alerts = unread(r); return `
+      <div class="card ${esc(r.status)}" data-iterm="${esc(r.iterm)}" title="${esc(r.title)}">
+        <div class="line">
+          <span class="dot"></span><span class="title">${esc(r.name || r.title || r.folder)}</span>
+          <span class="right">${alerts.length ? `<button class="bubble" data-act="toggle" title="${esc(alerts[alerts.length - 1].text)}">💬${alerts.length > 1 ? " " + alerts.length : ""}</button>` : ""}<span class="small">${esc(r.ago)}</span></span>
+          ${r.name && r.title ? `<span class="sub indent">${esc(r.title)}</span>` : ""}
+          <span class="small indent">${esc([r.folder, r.model.replace(/^claude-/, ""), r.step].filter(Boolean).join(" · "))}</span>
+          ${r.stage || r.branch || r.ports.length ? `<span class="small indent meta">
+            ${r.stage ? `<span class="stage">${esc(r.stage)}</span>` : ""}
+            ${r.branch ? `<span class="branch" title="${esc(r.branch)}">⎇ ${esc(r.branch)}</span>` : ""}
+            ${r.pr ? `<span class="pr ${esc(r.pr.state)}">#${esc(r.pr.number)} ${esc(T["pr_" + r.pr.state] || "")}</span>` : ""}
+            ${r.ports.map(p => `<span>:${esc(p)}</span>`).join("")}</span>` : ""}
+        </div>
+        ${notes(r, alerts)}
+        ${r.workers.length ? '<div class="workers">' + r.workers.map(worker).join("") + "</div>" : ""}
+      </div>`; }).join("") : empty(T.no_sessions);
+}
+async function refresh() {
+  try {
+    const response = await fetch("api", {cache: "no-store"});
+    const current = response.headers.get("X-Version");
+    if (version && current !== version) return location.reload();
+    version = current;
+    rows = await response.json();
+    if (rows.error) {
+      list.innerHTML = empty(T.panel_error.replace("{error}", () => rows.error));
+      rows = [];
+      return;
+    }
+    render();
+  } catch (e) {
+    list.innerHTML = empty(T.unreachable);
+  }
+}
+list.addEventListener("click", e => {
+  const card = e.target.closest(".card");
+  if (!card) return;
+  const id = card.dataset.iterm, button = e.target.closest("[data-act]");
+  if (!button) return e.target.closest(".pop") ? null : fetch("activate/" + encodeURIComponent(id), {method: "POST", headers: {"X-Claude-Sidebar": "1"}});
+  const act = button.dataset.act;
+  open = act === "toggle" && open !== id ? id : null;
+  if (act === "read") {
+    read[id] = Number(button.dataset.last);
+    try { localStorage.setItem("read", JSON.stringify(read)); } catch (e) {}
+  }
+  render();
+});
+refresh();
+setInterval(refresh, 2000);
+</script></body></html>"""
+
+
+def page(language):
+    strings = json.dumps(STRINGS[language], ensure_ascii=False).replace("</", "<\\/")
+    return PAGE_TEMPLATE.replace("__LANG__", language).replace("__STRINGS__", strings).encode()
+
+
+PAGE = page(CONFIG["language"])
+
+
+def version():
+    """Changes when this file or the config file changes."""
+    try:
+        config = os.path.getmtime(CONFIG_PATH)
+    except OSError:
+        config = 0
+    return f"{os.path.getmtime(__file__)}-{config}"
+
+
+LOADED_AT = version()
+# the last version a reload was tried for and its error, kept across reloads
+_reload = globals().setdefault("_reload", {"tried": "", "error": ""})
+
+
+def live():
+    """This module, reloaded when its file or the config changed, so edits apply without restarting the iTerm script.
+    A reload that fails is not retried until the next change, and its error is shown in the panel."""
+    module = sys.modules[__name__]
+    try:
+        current = module.version()
+    except OSError:
+        return module
+    if current in (module.LOADED_AT, _reload["tried"]):
+        return module
+    _reload["tried"] = current
+    try:
+        module = importlib.reload(module)
+        _reload["error"] = ""
+    except Exception as e:
+        _reload["error"] = f"{type(e).__name__}: {e}"
+    return module
+
+
+def strip_token(path, token):
+    """The path after its /<token>/ prefix, or None when the prefix is missing or wrong (compared in constant time)."""
+    first, slash, rest = path[1:].partition("/")
+    if not path.startswith("/") or not slash or not hmac.compare_digest(first.encode(), token.encode()):
+        return None
+    return "/" + rest
+
+
+async def read_request(reader):
+    """(method, path, headers) of an HTTP request, or None when it has more than MAX_HEADERS header lines."""
+    request = (await reader.readline()).decode("latin-1").split()
+    headers, count = {}, 0
+    while (line := await reader.readline()) not in (b"\r\n", b"\n", b""):
+        count += 1
+        if count > MAX_HEADERS:
+            return None
+        name, _, value = line.decode("latin-1").partition(":")
+        headers[name.strip().lower()] = value.strip()
+    return request[0] if request else "", request[1] if len(request) > 1 else "/", headers
+
+
+def check_request(method, path, headers, port, token=None):
+    """Empty when the request may be served, else the HTTP status to refuse it with. Only this panel's Host values
+    pass (DNS rebinding); the path must start with /<token>/ (a server started before the token existed passes
+    none); /activate needs a POST from the panel's own page, with its custom header."""
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    if headers.get("host", "").lower() not in hosts:
+        return "403 Forbidden"
+    if token is not None:
+        path = strip_token(path, token)
+        if path is None:
+            return "404 Not Found"
+    if path.startswith("/activate/"):
+        if method != "POST":
+            return "405 Method Not Allowed"
+        origin = headers.get("origin")
+        if origin is not None and origin.lower() not in {"http://" + h for h in hosts}:
+            return "403 Forbidden"
+        if headers.get(ACTIVATE_HEADER) != "1":
+            return "403 Forbidden"
+    return ""
+
+
+async def serve(app, token):
+    lock = asyncio.Lock()
+    cache = {"at": 0, "body": b"[]"}
+    port = CONFIG["port"]
+
+    async def handle(reader, writer):
+        try:
+            try:
+                request = await asyncio.wait_for(read_request(reader), 5)
+            except (TimeoutError, ValueError):
+                request = None
+            if not request:
+                return
+            method, path, headers = request
+            module = live()
+            status, ctype, body = "200 OK", "text/html; charset=utf-8", module.PAGE
+            refused = module.check_request(method, path, headers, port, token)
+            path = module.strip_token(path, token)
+            if refused:
+                status, ctype, body = refused, "text/plain", refused.encode()
+            elif path == "/api":
+                async with lock:
+                    if time.time() - cache["at"] > 1.5:
+                        cache["body"] = json.dumps(await module.snapshot(app)).encode()
+                        cache["at"] = time.time()
+                ctype, body = "application/json", cache["body"]
+            elif path.startswith("/activate/"):
+                session = app.get_session_by_id(unquote(path.split("/")[2]))
+                if session:
+                    await session.async_activate(select_tab=True, order_window_front=True)
+                    await app.async_activate()
+                ctype, body = "text/plain", b"ok"
+            elif path != "/":
+                status, ctype, body = "404 Not Found", "text/plain", b"not found"
+            writer.write(f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
+                         f"X-Version: {module.LOADED_AT}\r\n"
+                         "Content-Security-Policy: frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\n"
+                         "Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + body)
+            await writer.drain()
+        finally:
+            writer.close()
+
+    return await asyncio.start_server(handle, "127.0.0.1", port)
+
+
+async def main(connection):
+    import iterm2
+    app = await iterm2.async_get_app(connection)
+    # a new secret at each start: only iTerm2, which gets the URL, can reach the server
+    token = secrets.token_urlsafe()
+    await serve(app, token)
+    await iterm2.tool.async_register_web_view_tool(
+        connection, "Claude", "io.github.filnik.claude-sidebar", False, f"http://127.0.0.1:{CONFIG['port']}/{token}/")
+
+
+if __name__ == "__main__":
+    import iterm2
+    iterm2.run_forever(main)

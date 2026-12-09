@@ -1,0 +1,415 @@
+import asyncio
+import contextlib
+import json
+import os
+import re
+import string
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+# the tests must not read the config of the machine they run on
+os.environ["CLAUDE_SIDEBAR_CONFIG"] = os.devnull
+
+import claude_sidebar  # noqa: E402
+from claude_sidebar import (STRINGS, T, board_sessions, board_state, check_request, claude_step, codex_step,  # noqa: E402
+                            codex_task, describe_tool, find_rollouts, first_prompt, focused_session, is_board, is_codex,
+                            last_prompt, listening_ports, load_config, page, pending_alerts, port_owners, pr_label,
+                            processes, prompted_at, prune_caches, read_head, read_request, read_tail, session_name,
+                            strip_token, subagents)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def line(entry):
+    return json.dumps(entry)
+
+
+def fresh_caches():
+    stack = contextlib.ExitStack()
+    for name in ("_cache", "_heads", "_transcripts", "_rollouts", "_prs", "_prompts"):
+        stack.enter_context(mock.patch.dict(getattr(claude_sidebar, name), clear=True))
+    stack.enter_context(mock.patch.object(claude_sidebar, "_touched", set()))
+    stack.enter_context(mock.patch.dict(claude_sidebar._pruned, at=0))
+    return stack
+
+
+def canned(output, calls=None):
+    async def fake_run(*args, **kwargs):
+        if calls is not None:
+            calls.append(args)
+        return output(args) if callable(output) else output
+    return fake_run
+
+
+def write_config(folder, text):
+    path = os.path.join(folder, "config.toml")
+    with open(path, "w") as f:
+        f.write(text)
+    return path
+
+
+class SidebarTest(unittest.TestCase):
+    def test_snapshot_returns_the_error_instead_of_failing(self):
+        async def broken(app):
+            return {}["pid"]
+        with mock.patch.object(claude_sidebar, "collect", broken):
+            result = asyncio.run(claude_sidebar.snapshot(None))
+        self.assertIn("KeyError: 'pid'", result["error"])
+        self.assertIn("broken", result["error"])
+
+    def test_first_prompt_skips_meta_and_tagged_text(self):
+        lines = [
+            line({"type": "user", "isMeta": True, "message": {"content": "meta"}}),
+            line({"type": "user", "message": {"content": [
+                {"type": "text", "text": "<system-reminder>x</system-reminder>"},
+                {"type": "text", "text": "can you explain\n what this does?"}]}}),
+        ]
+        self.assertEqual(first_prompt(lines), "can you explain what this does?")
+
+    def test_claude_step_shows_pending_tool_and_thinking(self):
+        use = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "make test", "description": "Run the tests"}}]}}
+        result = {"type": "user", "message": {"content": [{"type": "tool_result"}]}}
+        self.assertEqual(claude_step([use, {"type": "attachment"}]), "Bash: Run the tests")
+        self.assertEqual(claude_step([use, result]), T["thinking"])
+        self.assertEqual(describe_tool("mcp__plugin_playwright_playwright__browser_click", {}), "browser_click")
+
+    def test_codex_task_and_step(self):
+        entries = [
+            {"payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md x"}]}},
+            {"payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "\n## Fix the test\nmore"}]}},
+            {"payload": {"type": "custom_tool_call", "call_id": "a", "input": 'tools.exec_command({cmd:"ls -la"})'}},
+            {"payload": {"type": "custom_tool_call_output", "call_id": "a"}},
+            {"payload": {"type": "custom_tool_call", "call_id": "b", "input": 'tools.exec_command({cmd:"make  check"})'}},
+        ]
+        running = T["command"].format(cmd="make check")
+        self.assertEqual(codex_task(entries), "Fix the test")
+        self.assertEqual(codex_step(entries), running)
+        self.assertEqual(codex_step(entries + [{"payload": {"type": "task_complete"}}]), T["finished"])
+        polling = entries + [
+            {"payload": {"type": "custom_tool_call_output", "call_id": "b"}},
+            {"payload": {"type": "custom_tool_call", "call_id": "c", "input": "tools.write_stdin({session_id:1})"}},
+        ]
+        self.assertEqual(codex_step(polling), running)
+
+    def test_session_name_drops_state_and_defaults(self):
+        self.assertEqual(session_name("🙋 ABC-1 · repo-1", "Default", "repo-1"), "ABC-1 · repo-1")
+        self.assertEqual(session_name("⏳ main · project-a", "Default", "project-a"), "main · project-a")
+        self.assertEqual(session_name("repo-2 · ABC-2 — Fix", "Default", "repo-2"), "repo-2 · ABC-2 — Fix")
+        self.assertEqual(session_name("🙋 project-b", "Default", "project-b"), "")
+        self.assertEqual(session_name("Default", "Default", "project-b"), "")
+        self.assertEqual(session_name(None, "Default", "project-b"), "")
+
+    def test_is_codex_matches_the_cli_not_its_callers(self):
+        self.assertTrue(is_codex("node /opt/homebrew/bin/codex exec -C /x -m gpt"))
+        self.assertFalse(is_codex("/bin/zsh -c cd /x && codex exec -m gpt"))
+        self.assertFalse(is_codex("bash /opt/scripts/codex-wrapper.sh --dir /x"))
+
+    def test_alerts_are_dropped_after_the_user_types_and_kept_after_a_task_notification(self):
+        typed = {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-11-18T10:00:00.000Z",
+                 "message": {"content": "done"}}
+        task = {"type": "user", "origin": {"kind": "task-notification"}, "timestamp": "2026-11-18T10:05:00.000Z",
+                "message": {"content": "<task-notification>x</task-notification>"}}
+        bang = {"type": "user", "timestamp": "2026-11-18T10:07:00.000Z",
+                "message": {"content": "<bash-input>make</bash-input>"}}
+        ten = prompted_at([typed])
+        self.assertEqual(prompted_at([typed, task]), ten)
+        self.assertEqual(prompted_at([typed, task, bang]), ten + 420)
+        self.assertEqual(prompted_at([task]), 0)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(claude_sidebar.CONFIG, alerts_dir=folder):
+            path = os.path.join(folder, "S1.jsonl")
+            with open(path, "w") as f:
+                f.write("\n".join([json.dumps({"at": ten - 60, "text": "old"}), json.dumps({"at": ten + 60, "text": "new"}),
+                                   json.dumps({"at": "soon", "text": "bad"}), "[]"]) + "\n")
+            self.assertEqual([a["text"] for a in pending_alerts("S1", ten)], ["new"])
+            self.assertEqual(pending_alerts("S1", ten + 120), [])
+            self.assertFalse(os.path.exists(path))
+
+    def test_ports_are_those_of_processes_below_each_claude_and_not_claude_own(self):
+        table = {1144: (1128, "ttys003", 0, "claude"), 77874: (1144, "??", 0, "zsh"), 77915: (77874, "??", 0, "node astro"),
+                 20256: (1, "ttys005", 0, "claude"), 4016: (1, "??", 0, "python proxy")}
+        owner = port_owners(table, [1144, 20256])
+        self.assertEqual(owner, {77874: 1144, 77915: 1144})
+        lsof = "p1144\nf22\nn127.0.0.1:56924\np77915\nf32\nn[::1]:4322\nf33\nn*:4321\np4016\nf13\nn127.0.0.1:4001\n"
+        self.assertEqual(listening_ports(lsof, owner), {1144: [4321, 4322]})
+
+    def test_pr_label_marks_drafts_and_skips_missing_prs(self):
+        self.assertEqual(pr_label({"number": 12, "state": "OPEN", "isDraft": True}), {"number": 12, "state": "draft"})
+        self.assertEqual(pr_label({"number": 12, "state": "MERGED", "isDraft": False}), {"number": 12, "state": "merged"})
+        self.assertIsNone(pr_label(None))
+
+    def test_stage_and_checkout_come_from_the_board_when_it_knows_them(self):
+        state = {"agents": [{"sid": "a", "stage": 2, "where": "repo-1"}, {"sid": "b", "stage": 1, "where": "repo-2"},
+                            {"sid": "c", "stage": -1, "where": ""}, {"stage": 2, "where": "repo-1"}]}
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "repo-1", ".git"))
+            board = {"checkout_root": root, "stages": ["Plan", "Code", "Review"]}
+            self.assertEqual(board_sessions(state, board), {"a": ("Review", os.path.join(root, "repo-1")),
+                                                            "b": ("Code", ""), "c": ("", "")})
+        pattern = re.compile(r"(^|[\s/])board\.py(\s|$)")
+        self.assertTrue(is_board("/x/Python -B /x/Board.app/Contents/Resources/board/board.py --port 0", pattern))
+        self.assertTrue(is_board("python3 board.py --port 8788", pattern))
+        self.assertFalse(is_board("python3 /x/board/test_board.py", pattern))
+
+    def test_focused_session_is_the_current_tab_only_while_iterm_is_in_front(self):
+        tab = SimpleNamespace(current_session=SimpleNamespace(session_id="S1"))
+        app = SimpleNamespace(app_active=True, current_terminal_window=SimpleNamespace(current_tab=tab))
+        self.assertEqual(focused_session(app), "S1")
+        app.app_active = False
+        self.assertIsNone(focused_session(app))
+
+    def test_config_defaults_when_the_file_is_missing_and_the_example_file_loads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = load_config(os.path.join(folder, "missing.toml"))
+        home = os.path.expanduser("~")
+        self.assertEqual(config["language"], "en")
+        self.assertEqual(config["port"], 47321)
+        self.assertEqual(config["accounts"], [(STRINGS["en"]["default_account"], os.path.join(home, ".claude"))])
+        self.assertEqual(config["alerts_dir"], os.path.join(home, ".cache/claude-sidebar/alerts"))
+        self.assertEqual(config["statusline_dir"], os.path.join(home, ".cache/claude-sidebar/statusline"))
+        self.assertIsNone(config["board"])
+        self.assertEqual(config["error"], "")
+        self.assertEqual(load_config(os.path.join(HERE, "config.example.toml"))["error"], "")
+
+    def test_config_overrides_and_unknown_language_and_broken_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = load_config(write_config(folder, """
+language = "de"
+port = 5000
+gh = "/opt/gh"
+alerts_dir = "/tmp/alerts"
+[[accounts]]
+label = "personal"
+config_dir = "~/.claude"
+[[accounts]]
+config_dir = "/x/.claude-work"
+[board]
+process = '(^|[\\s/])board\\.py(\\s|$)'
+checkout_root = "/x/checkouts"
+stages = ["Plan", "Code"]
+"""))
+            self.assertEqual(config["language"], "de")
+            self.assertEqual(config["port"], 5000)
+            self.assertEqual(config["gh"], "/opt/gh")
+            self.assertEqual(config["alerts_dir"], "/tmp/alerts")
+            self.assertEqual(config["accounts"], [("personal", os.path.expanduser("~/.claude")),
+                                                  (".claude-work", "/x/.claude-work")])
+            self.assertEqual(config["board"]["stages"], ["Plan", "Code"])
+            self.assertEqual(config["board"]["path"], "/state.json")
+            self.assertTrue(is_board("python3 board.py", config["board"]["process"]))
+            self.assertEqual(load_config(write_config(folder, 'language = "xx"\n[board]\nstages = ["A"]\n'))["language"], "en")
+            self.assertIsNone(load_config(write_config(folder, '[board]\nstages = ["A"]\n'))["board"])
+            broken = load_config(write_config(folder, "language = \n"))
+            self.assertTrue(broken["error"].startswith(os.path.join(folder, "config.toml")), broken["error"])
+            self.assertEqual(broken["language"], "en")
+
+    def test_every_language_has_the_same_keys_and_placeholders(self):
+        def fields(text):
+            return {name for _, name, _, _ in string.Formatter().parse(text) if name}
+        for language, table in STRINGS.items():
+            self.assertEqual(table.keys(), STRINGS["en"].keys(), language)
+            for key, text in table.items():
+                self.assertEqual(fields(text), fields(STRINGS["en"][key]), (language, key))
+            html = page(language).decode()
+            self.assertIn(f'<html lang="{language}">', html)
+            self.assertNotIn("__STRINGS__", html)
+
+    def test_request_check_refuses_foreign_hosts_and_cross_site_activation(self):
+        ok = {"host": "127.0.0.1:47321"}
+        page_post = {"host": "localhost:47321", "origin": "http://localhost:47321", "x-claude-sidebar": "1"}
+        self.assertEqual(check_request("GET", "/api", ok, 47321), "")
+        self.assertEqual(check_request("GET", "/", {"host": "localhost:47321"}, 47321), "")
+        self.assertEqual(check_request("GET", "/api", {"host": "attacker.example:47321"}, 47321), "403 Forbidden")
+        self.assertEqual(check_request("GET", "/api", {}, 47321), "403 Forbidden")
+        self.assertEqual(check_request("GET", "/api", {"host": "127.0.0.1:1"}, 47321), "403 Forbidden")
+        self.assertEqual(check_request("POST", "/activate/S1", page_post, 47321), "")
+        self.assertEqual(check_request("POST", "/activate/S1", dict(ok, **{"x-claude-sidebar": "1"}), 47321), "")
+        self.assertEqual(check_request("GET", "/activate/S1", page_post, 47321), "405 Method Not Allowed")
+        self.assertEqual(check_request("POST", "/activate/S1", dict(page_post, origin="https://attacker.example"), 47321),
+                         "403 Forbidden")
+        self.assertEqual(check_request("POST", "/activate/S1", dict(page_post, origin="null"), 47321), "403 Forbidden")
+        self.assertEqual(check_request("POST", "/activate/S1", {"host": "127.0.0.1:47321",
+                                                                "origin": "http://127.0.0.1:47321"}, 47321),
+                         "403 Forbidden")
+
+
+    def test_request_check_needs_the_token_as_the_first_path_segment(self):
+        ok = {"host": "127.0.0.1:47321"}
+        page_post = {"host": "localhost:47321", "origin": "http://localhost:47321", "x-claude-sidebar": "1"}
+        token = "s3cret-Token_1"
+        self.assertEqual(check_request("GET", f"/{token}/", ok, 47321, token), "")
+        self.assertEqual(check_request("GET", f"/{token}/api", ok, 47321, token), "")
+        for path in ("/", "/api", f"/{token}", f"/{token[:-1]}/api", f"/x/{token}/api"):
+            self.assertEqual(check_request("GET", path, ok, 47321, token), "404 Not Found", path)
+        self.assertEqual(check_request("GET", f"/{token}/activate/S1", page_post, 47321, token), "405 Method Not Allowed")
+        self.assertEqual(check_request("POST", f"/{token}/activate/S1", page_post, 47321, token), "")
+        self.assertEqual(check_request("GET", f"/{token}/api", {"host": "attacker.example:47321"}, 47321, token),
+                         "403 Forbidden")
+        self.assertEqual(strip_token(f"/{token}/activate/S1", token), "/activate/S1")
+
+    def test_read_request_parses_the_head_and_gives_up_after_too_many_headers(self):
+        async def read(data):
+            reader = asyncio.StreamReader()
+            reader.feed_data(data)
+            reader.feed_eof()
+            return await read_request(reader)
+        self.assertEqual(asyncio.run(read(b"GET /t/api HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")),
+                         ("GET", "/t/api", {"host": "127.0.0.1:1"}))
+        self.assertIsNone(asyncio.run(read(b"GET / HTTP/1.1\r\n" + b"X-A: 1\r\n" * 101 + b"\r\n")))
+
+    def test_run_gives_up_on_a_command_that_hangs(self):
+        async def hung():
+            out = await claude_sidebar.run("/bin/sleep", "5", timeout=0.2)
+            await asyncio.sleep(0.1)
+            return out
+        started = time.monotonic()
+        self.assertEqual(asyncio.run(hung()), "")
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_processes_read_the_start_time_and_the_whole_command(self):
+        out = ("  101     1 ttys003  Mon Dec  7 09:15:02 2026     /bin/zsh -l\n"
+               "  202   101 ??       Mon Dec  7 09:16:00 2026     node /x/codex exec -m model  --cd /x\n"
+               "  303\n")
+        with mock.patch.object(claude_sidebar, "run", canned(out)):
+            table = asyncio.run(processes())
+        self.assertEqual(sorted(table), [101, 202])
+        self.assertEqual(table[202], (101, "??", time.mktime((2026, 12, 7, 9, 16, 0, 0, 0, -1)),
+                                      "node /x/codex exec -m model  --cd /x"))
+        self.assertEqual(table[101][1], "ttys003")
+
+    def test_find_rollouts_keeps_the_oldest_rollout_of_each_tree_and_asks_again_while_none_is_open(self):
+        table = {10: (1, "??", 0, "codex exec"), 11: (10, "??", 0, "codex"), 12: (11, "??", 0, "codex"),
+                 20: (1, "??", 0, "codex exec")}
+        folder = "/home/u/.codex/sessions/2026/12/07/"
+        lsof = (f"p11\nf20\nn{folder}rollout-2026-12-07T10-05-00-b.jsonl\n"
+                f"p12\nf21\nn{folder}rollout-2026-12-07T10-00-00-a.jsonl\nf22\nn/home/u/.codex/log/codex.log\n")
+        calls = []
+        with fresh_caches(), mock.patch.object(claude_sidebar, "run", canned(lambda a: "" if calls[1:] else lsof, calls)):
+            self.assertEqual(asyncio.run(find_rollouts(table, [(10, 0), (20, 0)])),
+                             {10: folder + "rollout-2026-12-07T10-00-00-a.jsonl"})
+            self.assertTrue({"-n", "-P"} <= set(calls[0]))
+            self.assertEqual(sorted(calls[0][calls[0].index("-p") + 1].split(",")), ["10", "11", "12", "20"])
+            asyncio.run(find_rollouts(table, [(10, 0), (20, 0)]))
+            self.assertEqual(calls[1][calls[1].index("-p") + 1], "20")
+            del table[10]
+            self.assertEqual(asyncio.run(find_rollouts(table, [(20, 0)])), {})
+
+    def test_read_tail_drops_the_cut_first_line_only_when_the_file_is_longer_than_the_tail(self):
+        with tempfile.TemporaryDirectory() as folder, fresh_caches(), mock.patch.object(claude_sidebar, "TAIL_BYTES", 18):
+            cut, whole = os.path.join(folder, "cut.jsonl"), os.path.join(folder, "whole.jsonl")
+            with open(cut, "w") as f:
+                f.write('x{"n": 0}\n{"n": 1}\n')
+            with open(whole, "w") as f:
+                f.write('{"n": 0}\n{"n": 1}\n')
+            self.assertEqual(read_tail(cut)[0], [{"n": 1}])
+            self.assertEqual(read_tail(whole)[0], [{"n": 0}, {"n": 1}])
+
+    def test_alerts_skip_infinite_times_and_the_file_stays_when_a_hook_appends_while_it_is_read(self):
+        real_parse = claude_sidebar.parse
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(claude_sidebar.CONFIG, alerts_dir=folder):
+            path = os.path.join(folder, "S1.jsonl")
+            with open(path, "w") as f:
+                f.write('{"at": Infinity, "text": "inf"}\n{"at": 1e400, "text": "big"}\n{"at": NaN, "text": "nan"}\n')
+
+            def appending(lines):
+                with open(path, "a") as f:
+                    f.write(json.dumps({"at": 200, "text": "late"}) + "\n")
+                return real_parse(lines)
+            with mock.patch.object(claude_sidebar, "parse", appending):
+                self.assertEqual(pending_alerts("S1", 100), [])
+            self.assertEqual([a["text"] for a in pending_alerts("S1", 100)], ["late"])
+
+    def test_read_head_caches_only_once_there_is_a_result(self):
+        def task(lines):
+            return codex_task(claude_sidebar.parse(lines))
+        prompt = {"payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix it"}]}}
+        with tempfile.TemporaryDirectory() as folder, fresh_caches():
+            path = os.path.join(folder, "rollout.jsonl")
+            with open(path, "w") as f:
+                f.write(line({"payload": {"type": "session_meta"}}) + "\n")
+            self.assertEqual(read_head(path, task), "")
+            with open(path, "a") as f:
+                f.write(line(prompt) + "\n")
+            self.assertEqual(read_head(path, task), "Fix it")
+
+    def test_codex_step_follows_a_new_task_and_reads_argv_and_escaped_commands(self):
+        def call(call_id, arguments):
+            return {"payload": {"type": "function_call", "name": "exec_command", "call_id": call_id,
+                                "arguments": json.dumps(arguments)}}
+        started = [call("a", {"cmd": "ls"}), {"payload": {"type": "function_call_output", "call_id": "a"}},
+                   {"payload": {"type": "task_complete"}}, {"payload": {"type": "task_started"}}]
+        self.assertEqual(codex_step(started), T["thinking"])
+        self.assertEqual(codex_step(started + [call("b", {"command": ["bash", "-lc", "make  check"]})]),
+                         T["command"].format(cmd="make check"))
+        self.assertEqual(codex_step([call("c", {"cmd": 'echo "hi"'})]), T["command"].format(cmd='echo "hi"'))
+
+    def test_last_prompt_never_moves_back_when_the_prompt_leaves_the_tail(self):
+        typed = {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-11-18T10:00:00.000Z",
+                 "message": {"content": "go"}}
+        with fresh_caches():
+            first = last_prompt("S1", [typed])
+            self.assertEqual(last_prompt("S1", []), first)
+            self.assertEqual(last_prompt("S1", [dict(typed, timestamp="2026-11-18T10:01:00.000Z")]), first + 60)
+            self.assertEqual(last_prompt("S2", []), 0)
+
+    def test_subagents_skip_broken_meta_files(self):
+        with tempfile.TemporaryDirectory() as folder, fresh_caches():
+            agents = os.path.join(folder, "session", "subagents")
+            os.makedirs(agents)
+            metas = {"empty": "", "list": "[]", "nolog": "{}", "done": '{"finished": true}',
+                     "ok": '{"description": "Check the logs"}'}
+            for name, meta in metas.items():
+                with open(os.path.join(agents, name + ".meta.json"), "w") as f:
+                    f.write(meta)
+                if name != "nolog":
+                    open(os.path.join(agents, name + ".jsonl"), "w").close()
+            found = subagents(os.path.join(folder, "session.jsonl"), time.time())
+        self.assertEqual([a["title"] for a in found], ["Check the logs"])
+
+    def test_prune_caches_drops_the_entries_no_snapshot_used_since_the_last_prune(self):
+        with fresh_caches():
+            claude_sidebar._cache.update(a=1, b=2)
+            claude_sidebar._touched.add("a")
+            prune_caches(claude_sidebar.PRUNE_EVERY - 1)
+            self.assertEqual(sorted(claude_sidebar._cache), ["a", "b"])
+            prune_caches(claude_sidebar.PRUNE_EVERY)
+            self.assertEqual(sorted(claude_sidebar._cache), ["a"])
+            prune_caches(2 * claude_sidebar.PRUNE_EVERY)
+            self.assertEqual(claude_sidebar._cache, {})
+
+    def test_board_port_moves_to_the_next_one_when_the_answer_is_not_the_board_json(self):
+        board = {"url": "", "process": re.compile("board"), "path": "/state.json", "stages": ["Plan"],
+                 "checkout_root": "/x"}
+
+        def answer(args):
+            if args[0].endswith("lsof"):
+                return "p5\nf3\nn127.0.0.1:8001\nf4\nn127.0.0.1:8002\n"
+            return '{"agents": [{"sid": "a", "stage": 0}]}' if ":8002/" in args[-1] else "<html>"
+        calls, table = [], {5: (1, "??", 0, "python3 board.py")}
+        with mock.patch.dict(claude_sidebar.CONFIG, board=board), mock.patch.object(claude_sidebar, "run", canned(answer, calls)), \
+                mock.patch.dict(claude_sidebar._board, at=0, pid=None, port=None, failed=0, sessions={}):
+            self.assertEqual(asyncio.run(board_state(table, 100)), {})
+            self.assertEqual(asyncio.run(board_state(table, 200)), {"a": ("Plan", "")})
+        self.assertEqual([c[-1] for c in calls if "curl" in c[0]],
+                         ["http://127.0.0.1:8001/state.json", "http://127.0.0.1:8002/state.json"])
+
+    def test_live_reports_a_broken_reload_and_waits_for_the_next_change(self):
+        reloads = []
+
+        def broken(module):
+            reloads.append(module)
+            raise SyntaxError("bad")
+        with mock.patch.dict(claude_sidebar._reload, tried="", error=""), \
+                mock.patch.object(claude_sidebar, "version", lambda: "changed"), \
+                mock.patch.object(claude_sidebar.importlib, "reload", broken):
+            self.assertIs(claude_sidebar.live(), claude_sidebar)
+            self.assertIs(claude_sidebar.live(), claude_sidebar)
+            self.assertEqual(asyncio.run(claude_sidebar.snapshot(None)), {"error": "SyntaxError: bad"})
+        self.assertEqual(len(reloads), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

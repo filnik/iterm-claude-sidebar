@@ -1,0 +1,46 @@
+# Claude sidebar settings. Copy this file to ~/.config/claude-sidebar/config.toml
+# (or point the CLAUDE_SIDEBAR_CONFIG environment variable at another path).
+# Every key is optional: a missing key keeps the default shown here.
+# Changes apply on the panel's next refresh, except `port`, which needs a restart of the script.
+
+# Language of the panel: "en", "it", "fr" or "de". Anything else falls back to "en".
+language = "en"
+
+# Port of the panel's local web server (it only listens on 127.0.0.1).
+port = 47321
+
+# Paths of the `claude` and `gh` executables. When unset, they are searched on PATH and in
+# ~/.local/bin, /opt/homebrew/bin and /usr/local/bin. Without gh the panel shows no pull requests.
+# claude = "~/.local/bin/claude"
+# gh = "/opt/homebrew/bin/gh"
+
+# Folder where your hooks write notifications: one <iTerm session id>.jsonl file per session.
+alerts_dir = "~/.cache/claude-sidebar/alerts"
+
+# Folder where your status-line script writes repo-<Claude session id> files with the repository
+# each session works in.
+statusline_dir = "~/.cache/claude-sidebar/statusline"
+
+# Claude Code accounts to list, one [[accounts]] table each: a label and the account's config folder
+# (its CLAUDE_CONFIG_DIR). Default: one account in ~/.claude.
+# [[accounts]]
+# label = "personal"
+# config_dir = "~/.claude"
+#
+# [[accounts]]
+# label = "work"
+# config_dir = "~/.claude-work"
+
+# Optional board: a tool that serves each session's stage and checkout as JSON (format in the README).
+# Off while this table is absent.
+# [board]
+# Fixed URL of the JSON. When set, `process` is ignored.
+# url = "http://127.0.0.1:8788/state.json"
+# Or: a regular expression matched against the full command line of the board's process; the JSON is then
+# read from the first TCP port that process listens on, at `path`.
+# process = '(^|[\s/])board\.py(\s|$)'
+# path = "/state.json"
+# Folder the board's "where" values are relative to.
+# checkout_root = "~/code"
+# Stage labels, indexed by the board's "stage" number; numbers outside the list (for example -1) show no label.
+# stages = ["Plan", "Code", "Review", "Test"]
