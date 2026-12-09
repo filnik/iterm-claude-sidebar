@@ -41,7 +41,8 @@ A refresh failed, or a reload of edited code failed. A failed reload is not retr
 ### The script stops at start with an import error in the Console
 
 `claude_panel.py` loads `claude_sidebar.py` from the folder its symlink points to. A copy in AutoLaunch finds no
-`claude_sidebar.py` next to it.
+`claude_sidebar.py` next to it, and a link to a versioned Homebrew folder breaks when an upgrade's cleanup deletes
+that folder.
 
 **Solution:** replace the copy with the symlink from [Setup](guide/setup.md#install).
 
@@ -84,11 +85,19 @@ Changes apply on the next refresh, except `port`. An unknown `language` falls ba
 
 ### Do my settings survive an update?
 
-Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone, so `git pull` does not touch it.
+Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone and Homebrew's folders, so neither
+`git pull` nor `brew upgrade` touches it.
 
 ### How do I update?
 
-`git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
+`brew upgrade iterm-claude-sidebar`, or `git -C ~/iterm-claude-sidebar pull` for a clone, then restart the
+script. See [Update](guide/setup.md#update).
+
+### The panel still shows the old version after `brew upgrade`
+
+The running script keeps the version it started with until it restarts; live reload does not follow an upgrade.
+
+**Solution:** **Scripts > Manage > Console**, select `claude_panel.py`, **Restart**.
 
 ## Privacy
 
@@ -107,4 +116,5 @@ can read that token, as they can read your transcripts.
 
 ### How do I remove it?
 
-Delete the AutoLaunch link, restart iTerm2 and delete the clone. See [Uninstall](guide/setup.md#uninstall).
+Delete the AutoLaunch link, restart iTerm2, then run `brew uninstall iterm-claude-sidebar` or delete the clone.
+See [Uninstall](guide/setup.md#uninstall).

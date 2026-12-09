@@ -10,5 +10,6 @@
 
 ## Developer docs
 
-- [Development](development.md): layout, tests, how a refresh works, live reload, the local server, contributing.
+- [Development](development.md): layout, tests, how a refresh works, live reload, the local server, releasing,
+  contributing.
 - [Security policy](../SECURITY.md): how to report a vulnerability.

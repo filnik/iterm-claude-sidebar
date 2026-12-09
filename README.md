@@ -1,9 +1,14 @@
+<img src="docs/img/icon.png" alt="" width="96" align="right">
+
 # iterm-claude-sidebar
 
 An iTerm2 Toolbelt panel that lists the Claude Code sessions of the front window, with their subagents, Codex
 runs, branch, pull request, listening ports and notifications.
 
-<!-- TODO(hero): add docs/img/panel.png, light and dark, made from demo sessions only (never real work). -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
+  <img src="docs/img/hero-light.png" alt="The Claude panel in iTerm2's Toolbelt, listing Claude Code sessions">
+</picture>
 
 One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.1` and refreshes it every 2 s.
 
@@ -27,23 +32,25 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 ## Install
 
 ```sh
-git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
+brew install filnik/tap/iterm-claude-sidebar
 mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
+ln -s "$(brew --prefix)/opt/iterm-claude-sidebar/libexec/claude_panel.py" "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
+```
+
+Without Homebrew, clone the repository to any folder and link the launcher from there:
+
+```sh
+git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
 ln -s ~/iterm-claude-sidebar/claude_panel.py "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
 ```
 
 Start it once from **Scripts > AutoLaunch > claude_panel.py** (iTerm2 starts it by itself from then on), open
-**View > Show Toolbelt** and tick **Claude** in **View > Toolbelt**. Any folder works for the clone: the launcher
-follows the symlink and loads the panel from there.
+**View > Show Toolbelt** and tick **Claude** in **View > Toolbelt**. More: [setup](docs/guide/setup.md).
 
 ## Update
 
-```sh
-git -C ~/iterm-claude-sidebar pull
-```
-
-Then restart the script: **Scripts > Manage > Console**, select `claude_panel.py`, **Restart**; the symlink needs
-no change. If the panel then shows `404 Not Found`, untick and tick **Claude** in **View > Toolbelt**.
+`brew upgrade iterm-claude-sidebar` or `git pull` in the clone, then restart the script: **Scripts > Manage >
+Console**, select `claude_panel.py`, **Restart**. On `404 Not Found`, untick and tick **Claude** in the Toolbelt.
 
 ## Configuration
 

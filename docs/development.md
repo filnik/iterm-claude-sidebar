@@ -8,6 +8,7 @@
 | `claude_sidebar.py` | Everything else: config, data collection, the page (HTML, CSS and JS in `PAGE_TEMPLATE`), the local server |
 | `test_claude_sidebar.py` | Unit tests |
 | `config.example.toml` | Every config key with its default; a test checks that it loads |
+| `CHANGELOG.md` | Changes per release |
 | `.github/workflows/test.yml` | CI: the tests on every push to `main` and every pull request |
 | `.github/dependabot.yml` | Weekly updates of the GitHub Actions, which the CI pins by commit SHA |
 
@@ -70,6 +71,25 @@ sessions, so every request is checked:
 - Responses forbid framing and caching.
 
 Reporting a vulnerability: [SECURITY.md](../SECURITY.md).
+
+## Releasing
+
+1. Move the `Unreleased` notes in [CHANGELOG.md](../CHANGELOG.md) under the new version and today's date, and
+   commit.
+2. Tag the commit, push the tag and publish a GitHub release for it, with that version's changelog section as
+   the notes (example for 0.1.0):
+
+   ```sh
+   git tag -a v0.1.0 -m v0.1.0
+   git push origin main v0.1.0
+   gh release create v0.1.0 --verify-tag --title v0.1.0 \
+     --notes "$(awk '/^## \[0\.1\.0\]/{f=1;next} /^(## |\[)/{f=0} f' CHANGELOG.md)"
+   ```
+
+3. In the tap, [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap), set `url` in
+   `Formula/iterm-claude-sidebar.rb` to the new tag's tarball and `sha256` to its checksum
+   (`curl -sL <url> | shasum -a 256`), run `brew audit --formula --strict --online filnik/tap/iterm-claude-sidebar`,
+   then commit and push. The tap's CI runs `brew style`, the audit and `brew livecheck` again.
 
 ## Contributing
 
