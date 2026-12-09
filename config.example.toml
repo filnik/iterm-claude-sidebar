@@ -31,7 +31,7 @@ statusline_dir = "~/.cache/claude-sidebar/statusline"
 # label = "work"
 # config_dir = "~/.claude-work"
 
-# Optional board: a tool that serves each session's stage and checkout as JSON (format in the README).
+# Optional board: a tool that serves each session's stage and checkout as JSON (format in docs/guide/integrations.md).
 # Off while this table is absent.
 # [board]
 # Fixed URL of the JSON. When set, `process` is ignored.
