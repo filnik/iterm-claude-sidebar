@@ -5,15 +5,14 @@
 1. In iTerm2, turn on **Settings > General > Magic > Enable Python API**.
 2. Install the Python runtime, 3.11 or later: **Scripts > Manage > Install Python Runtime**. It includes the
    `iterm2` module; the panel needs nothing else outside the standard library.
-3. Install the panel and link its launcher into iTerm2's AutoLaunch folder, with Homebrew:
+3. Install the panel with Homebrew, which links its launcher into iTerm2's AutoLaunch folder:
 
    ```sh
-   brew install filnik/tap/iterm-claude-sidebar
-   mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
-   ln -s "$(brew --prefix)/opt/iterm-claude-sidebar/libexec/claude_panel.py" "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
+   brew install --cask filnik/tap/iterm-claude-sidebar
    ```
 
-   or with a clone, in any folder:
+   If a `claude_panel.py` that is not from the cask is already in AutoLaunch, the cask leaves it alone and says so.
+   Or install with a clone, in any folder, and link the launcher yourself:
 
    ```sh
    git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
@@ -23,19 +22,21 @@
 
 4. Start it once from **Scripts > AutoLaunch > claude_panel.py**. iTerm2 starts it by itself at every launch
    from then on.
-5. Open **View > Show Toolbelt** and tick **Claude** in **View > Toolbelt**.
+5. Open **View > Toolbelt > Show Toolbelt**. Each start of the panel ticks **Claude** in **View > Toolbelt**.
 
-Link the launcher, do not copy it: `claude_panel.py` loads `claude_sidebar.py` from the folder its symlink
-resolves to. With Homebrew, link the `opt` path above, not a path with a version number in it: `opt` follows
-every upgrade, while a versioned folder is deleted by the cleanup after the next upgrade.
+With a clone, link the launcher, do not copy it: `claude_panel.py` loads `claude_sidebar.py` from the folder its
+symlink resolves to.
 
 ## Update
 
 With Homebrew:
 
 ```sh
-brew upgrade iterm-claude-sidebar
+brew upgrade --cask iterm-claude-sidebar
 ```
+
+The upgrade stops the panel and links the new version; start it again from **Scripts > AutoLaunch >
+claude_panel.py**.
 
 With a clone:
 
@@ -44,11 +45,7 @@ git -C ~/iterm-claude-sidebar pull
 ```
 
 Then restart the script: **Scripts > Manage > Console**, select `claude_panel.py`, **Restart**. The symlink
-needs no change. If the panel then shows `404 Not Found`, untick and tick **Claude** in **View > Toolbelt**.
-
-After `brew upgrade` the restart is the only way to the new version: the running script keeps the files of
-the old version's folder, which live reload watches, and Homebrew's cleanup deletes that folder; until the
-restart, the panel keeps serving the old version.
+needs no change.
 
 ## What applies at once and what needs a restart
 
@@ -63,7 +60,8 @@ An update can touch any of them, which is why [Update](#update) always restarts.
 
 ## Uninstall
 
-1. Delete the link: `rm "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"`.
-2. Quit and reopen iTerm2: without the link, the panel no longer starts.
-3. Run `brew uninstall iterm-claude-sidebar`, or delete the clone.
-4. If you made them, delete `~/.config/claude-sidebar` and `~/.cache/claude-sidebar`.
+1. With Homebrew, run `brew uninstall --cask iterm-claude-sidebar`: it stops the panel and deletes the link.
+   With a clone, delete the link
+   (`rm "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"`), quit and reopen iTerm2,
+   then delete the clone.
+2. If you made them, delete `~/.config/claude-sidebar` and `~/.cache/claude-sidebar`.

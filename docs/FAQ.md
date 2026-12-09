@@ -41,10 +41,18 @@ A refresh failed, or a reload of edited code failed. A failed reload is not retr
 ### The script stops at start with an import error in the Console
 
 `claude_panel.py` loads `claude_sidebar.py` from the folder its symlink points to. A copy in AutoLaunch finds no
-`claude_sidebar.py` next to it, and a link to a versioned Homebrew folder breaks when an upgrade's cleanup deletes
-that folder.
+`claude_sidebar.py` next to it, and a link you made by hand to a Homebrew folder breaks when an upgrade deletes it.
 
-**Solution:** replace the copy with the symlink from [Setup](guide/setup.md#install).
+**Solution:** delete the copy or link and run `brew reinstall --cask iterm-claude-sidebar`, or, with a clone, link
+the launcher as in [Setup](guide/setup.md#install).
+
+### `brew install` says `claude_panel.py` is not from this cask
+
+AutoLaunch already has a `claude_panel.py` that the cask did not make, such as a link to a clone, and the cask
+never replaces it.
+
+**Solution:** keep it to run the panel from there, or delete it and run `brew reinstall --cask
+iterm-claude-sidebar`.
 
 ## Cards
 
@@ -90,14 +98,21 @@ Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone and
 
 ### How do I update?
 
-`brew upgrade iterm-claude-sidebar`, or `git -C ~/iterm-claude-sidebar pull` for a clone, then restart the
-script. See [Update](guide/setup.md#update).
+`brew upgrade --cask iterm-claude-sidebar`, then start the panel from **Scripts > AutoLaunch > claude_panel.py**.
+With a clone, `git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
 
-### The panel still shows the old version after `brew upgrade`
+### The panel says "Panel not reachable" after `brew upgrade`
 
-The running script keeps the version it started with until it restarts; live reload does not follow an upgrade.
+The upgrade stops the panel, and Homebrew cannot start it again.
 
-**Solution:** **Scripts > Manage > Console**, select `claude_panel.py`, **Restart**.
+**Solution:** start it from **Scripts > AutoLaunch > claude_panel.py**.
+
+### I installed 0.1.0 with `brew install filnik/tap/iterm-claude-sidebar`
+
+0.1.0 was a formula; later versions are a cask, which also links the launcher.
+
+**Solution:** run `brew uninstall iterm-claude-sidebar`, then `brew install --cask filnik/tap/iterm-claude-sidebar`.
+The cask replaces the link you made to the formula.
 
 ## Privacy
 
@@ -116,5 +131,5 @@ can read that token, as they can read your transcripts.
 
 ### How do I remove it?
 
-Delete the AutoLaunch link, restart iTerm2, then run `brew uninstall iterm-claude-sidebar` or delete the clone.
-See [Uninstall](guide/setup.md#uninstall).
+Run `brew uninstall --cask iterm-claude-sidebar`, which stops the panel and deletes its AutoLaunch link. With a
+clone, delete the link, restart iTerm2 and delete the clone. See [Uninstall](guide/setup.md#uninstall).

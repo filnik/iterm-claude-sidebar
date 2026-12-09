@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Homebrew installs a cask instead of a formula: `brew install --cask filnik/tap/iterm-claude-sidebar` links the
+  launcher into iTerm2's AutoLaunch folder, `brew upgrade` stops the panel and links the new version, and
+  `brew uninstall` stops the panel and deletes the link. A `claude_panel.py` the cask did not make is left alone.
+  From the 0.1.0 formula: `brew uninstall iterm-claude-sidebar`, then install the cask.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

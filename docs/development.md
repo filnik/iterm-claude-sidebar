@@ -86,10 +86,11 @@ Reporting a vulnerability: [SECURITY.md](../SECURITY.md).
      --notes "$(awk '/^## \[0\.1\.0\]/{f=1;next} /^(## |\[)/{f=0} f' CHANGELOG.md)"
    ```
 
-3. In the tap, [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap), set `url` in
-   `Formula/iterm-claude-sidebar.rb` to the new tag's tarball and `sha256` to its checksum
-   (`curl -sL <url> | shasum -a 256`), run `brew audit --formula --strict --online filnik/tap/iterm-claude-sidebar`,
-   then commit and push. The tap's CI runs `brew style`, the audit and `brew livecheck` again.
+3. In the tap, [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap), set `version` in
+   `Casks/iterm-claude-sidebar.rb` to the new tag's version and `sha256` to its tarball's checksum
+   (`curl -sL <url> | shasum -a 256`), run `brew audit --cask --strict --online filnik/tap/iterm-claude-sidebar`,
+   then commit and push. The tap's CI runs `brew style`, the audit and `brew livecheck` again, and installs and
+   uninstalls the cask.
 
 ## Contributing
 

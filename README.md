@@ -32,25 +32,26 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 ## Install
 
 ```sh
-brew install filnik/tap/iterm-claude-sidebar
-mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
-ln -s "$(brew --prefix)/opt/iterm-claude-sidebar/libexec/claude_panel.py" "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
+brew install --cask filnik/tap/iterm-claude-sidebar
 ```
 
-Without Homebrew, clone the repository to any folder and link the launcher from there:
+The cask links the launcher into iTerm2's AutoLaunch folder. Without Homebrew, clone the repository to any folder
+and link the launcher from there:
 
 ```sh
 git clone https://github.com/filnik/iterm-claude-sidebar.git ~/iterm-claude-sidebar
+mkdir -p "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch"
 ln -s ~/iterm-claude-sidebar/claude_panel.py "$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/claude_panel.py"
 ```
 
-Start it once from **Scripts > AutoLaunch > claude_panel.py** (iTerm2 starts it by itself from then on), open
-**View > Show Toolbelt** and tick **Claude** in **View > Toolbelt**. More: [setup](docs/guide/setup.md).
+Start it once from **Scripts > AutoLaunch > claude_panel.py** (iTerm2 starts it by itself from then on) and open
+**View > Toolbelt > Show Toolbelt**. More: [setup](docs/guide/setup.md).
 
 ## Update
 
-`brew upgrade iterm-claude-sidebar` or `git pull` in the clone, then restart the script: **Scripts > Manage >
-Console**, select `claude_panel.py`, **Restart**. On `404 Not Found`, untick and tick **Claude** in the Toolbelt.
+`brew upgrade --cask iterm-claude-sidebar` stops the panel; start it again from **Scripts > AutoLaunch >
+claude_panel.py**. With a clone, `git pull`, then restart the script: **Scripts > Manage > Console**, select
+`claude_panel.py`, **Restart**.
 
 ## Configuration
 
