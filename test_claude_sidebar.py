@@ -5,6 +5,7 @@ import json
 import os
 import re
 import string
+import subprocess
 import sys
 import tempfile
 import time
@@ -97,12 +98,28 @@ def start(settings, checked, broken=None, disabled=None, wait=60):
 
     async def setting(key):
         return settings.get(key, "")
+
+    async def update_loop():  # runs until the script stops, as the real one
+        log["update_loop"] = True
+        await asyncio.Event().wait()
     out = io.StringIO()
     with mock.patch.dict(sys.modules, iterm2=module), mock.patch.object(claude_sidebar, "serve", serve), \
             mock.patch.object(claude_sidebar, "iterm_setting", setting), \
+            mock.patch.object(claude_sidebar, "update_loop", update_loop), \
             mock.patch.multiple(claude_sidebar, WINDOW_WAIT=wait, WINDOW_POLL=0), contextlib.redirect_stdout(out):
         asyncio.run(claude_sidebar.main("connection"))
     return log, out.getvalue()
+
+
+def update_sandbox(folder, **config):
+    """Keeps the update state and log in folder, and starts from a clean in-memory state and the given config."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.multiple(claude_sidebar, UPDATES_PATH=os.path.join(folder, "updates.json"),
+                                            UPDATE_LOG=os.path.join(folder, "update.log")))
+    stack.enter_context(mock.patch.dict(claude_sidebar._updates, due=0, latest="", installing="", failed="", notice=""))
+    stack.enter_context(mock.patch.dict(claude_sidebar.CONFIG, updates=config.get("updates", ""), updates_invalid=False,
+                                        error=""))
+    return stack
 
 
 class SidebarTest(unittest.TestCase):
@@ -256,6 +273,10 @@ stages = ["Plan", "Code"]
             self.assertTrue(is_board("python3 board.py", config["board"]["process"]))
             self.assertEqual(load_config(write_config(folder, 'language = "xx"\n[board]\nstages = ["A"]\n'))["language"], "en")
             self.assertIsNone(load_config(write_config(folder, '[board]\nstages = ["A"]\n'))["board"])
+            self.assertEqual(config["updates"], "")
+            self.assertEqual(load_config(write_config(folder, 'updates = "notify"\n'))["updates"], "notify")
+            wrong = load_config(write_config(folder, 'updates = "weekly"\n'))
+            self.assertEqual((wrong["error"], wrong["updates"], wrong["updates_invalid"]), ("", "off", True))
             broken = load_config(write_config(folder, "language = \n"))
             self.assertTrue(broken["error"].startswith(os.path.join(folder, "config.toml")), broken["error"])
             self.assertEqual(broken["language"], "en")
@@ -288,6 +309,9 @@ stages = ["Plan", "Code"]
         self.assertEqual(check_request("POST", "/activate/S1", {"host": "127.0.0.1:47321",
                                                                 "origin": "http://127.0.0.1:47321"}, 47321),
                          "403 Forbidden")
+        self.assertEqual(check_request("POST", "/updates/auto", page_post, 47321), "")
+        self.assertEqual(check_request("GET", "/updates/auto", page_post, 47321), "405 Method Not Allowed")
+        self.assertEqual(check_request("POST", "/updates/auto", ok, 47321), "403 Forbidden")
 
 
     def test_request_check_needs_the_token_as_the_first_path_segment(self):
@@ -469,6 +493,7 @@ stages = ["Plan", "Code"]
         log, _ = start({}, {"Toolbelt.Profiles": True, "Show Toolbelt": False})
         self.assertEqual(log["registered"], [("Claude", claude_sidebar.TOOL_ID)])
         self.assertEqual(log["selected"], ["Toolbelt.Profiles", "Show Toolbelt"])
+        self.assertTrue(log["update_loop"])
 
     def test_first_start_keeps_the_tools_the_user_picked_and_an_open_toolbelt(self):
         log, _ = start({"ToolbeltTools": "(\n    Profiles\n)"}, {"Toolbelt.Profiles": True, "Show Toolbelt": True})
@@ -521,6 +546,229 @@ stages = ["Plan", "Code"]
                 self.assertLess(time.monotonic() - started, 3)
             with mock.patch.object(claude_sidebar, "DEFAULTS", os.path.join(folder, "absent")):
                 self.assertIsNone(asyncio.run(claude_sidebar.iterm_setting("Set")))
+
+    def test_versions_compare_by_number_and_the_code_has_the_changelog_version(self):
+        self.assertTrue(claude_sidebar.is_newer("0.10.0", "0.9.9"))
+        self.assertTrue(claude_sidebar.is_newer("v0.3.0", "0.2.0"))
+        self.assertFalse(claude_sidebar.is_newer("0.2.0", "v0.2.0"))
+        self.assertFalse(claude_sidebar.is_newer("nightly", "0.2.0"))
+        self.assertFalse(claude_sidebar.is_newer("0.3.0", ""))
+        self.assertIsNone(claude_sidebar.parse_version("1.2"))
+        with open(os.path.join(HERE, "CHANGELOG.md")) as f:
+            released = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", f.read(), re.M)
+        self.assertEqual(claude_sidebar.VERSION, released[0])
+
+    def test_install_kind_tells_the_cask_from_a_clone(self):
+        with tempfile.TemporaryDirectory() as root:
+            cask = os.path.join(root, "Caskroom", "iterm-claude-sidebar", "0.2.0", "iterm-claude-sidebar-0.2.0")
+            clone, worktree = os.path.join(root, "clone"), os.path.join(root, "worktree")
+            for folder in (cask, os.path.join(clone, ".git"), worktree):
+                os.makedirs(folder)
+            with open(os.path.join(worktree, ".git"), "w") as f:
+                f.write("gitdir: /x/.git/worktrees/w\n")
+            self.assertEqual(claude_sidebar.install_kind(os.path.join(worktree, "claude_sidebar.py")), "git")
+            self.assertEqual(claude_sidebar.install_kind(os.path.join(cask, "claude_sidebar.py")), "brew")
+            self.assertEqual(claude_sidebar.install_kind(os.path.join(clone, "claude_sidebar.py")), "git")
+            self.assertEqual(claude_sidebar.install_kind(os.path.join(root, "claude_sidebar.py")), "")
+
+    def test_launcher_gives_the_link_and_its_name_in_the_scripts_folder(self):
+        link = "/Users/u/.config/iterm2/AppSupport/Scripts/AutoLaunch/claude_panel.py"
+        with mock.patch.object(sys, "argv", [link]):
+            self.assertEqual(claude_sidebar.launcher(), (link, "AutoLaunch/claude_panel.py"))
+        with mock.patch.object(sys, "argv", ["/x/claude_sidebar.py"]):
+            self.assertEqual(claude_sidebar.launcher(), ("", "AutoLaunch/claude_panel.py"))
+
+    def test_the_panel_asks_first_and_the_config_wins_over_the_answer(self):
+        mode = lambda: claude_sidebar.update_mode(claude_sidebar.read_updates())  # noqa: E731
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder):
+            self.assertEqual(mode(), "ask")
+            self.assertEqual(claude_sidebar.update_banner(), {"kind": "ask"})
+            self.assertEqual(claude_sidebar.update_answer("weekly")[0], "400 Bad Request")
+            claude_sidebar._updates["due"] = 10 ** 12
+            self.assertEqual(claude_sidebar.update_answer("auto"), ("200 OK", "ok"))
+            self.assertEqual(claude_sidebar.read_updates()["consent"], "auto")
+            self.assertEqual(claude_sidebar._updates["due"], 0)
+            self.assertIsNone(claude_sidebar.update_banner())
+            with mock.patch.dict(claude_sidebar.CONFIG, updates="off"):
+                self.assertEqual(mode(), "off")
+            # a config that cannot be used never turns updates on, whatever the answer was
+            with mock.patch.dict(claude_sidebar.CONFIG, error="config.toml: bad value"):
+                self.assertEqual(mode(), "off")
+            with mock.patch.dict(claude_sidebar.CONFIG, updates="off", updates_invalid=True):
+                self.assertEqual(mode(), "off")
+                self.assertEqual(claude_sidebar.update_banner(), {"kind": "config"})
+            open(os.path.join(folder, "file"), "w").close()
+            with mock.patch.object(claude_sidebar, "UPDATES_PATH", os.path.join(folder, "file", "updates.json")):
+                status, text = claude_sidebar.update_answer("off")
+            self.assertEqual(status, "500 Internal Server Error")
+            self.assertIn("updates.json", text)
+
+    def test_latest_release_reads_the_tag_and_ignores_anything_else(self):
+        calls = []
+        answers = iter(['{"tag_name": "v0.3.0", "html_url": "x"}', "", '{"message": "API rate limit exceeded"}',
+                        "[1]", '{"tag_name": "nightly"}'])
+        with mock.patch.object(claude_sidebar, "run", canned(lambda args: next(answers), calls)):
+            self.assertEqual([asyncio.run(claude_sidebar.latest_release()) for _ in range(5)],
+                             ["0.3.0", "", "", "", ""])
+        self.assertEqual(calls[0][-1], "https://api.github.com/repos/filnik/iterm-claude-sidebar/releases/latest")
+
+    def test_update_tick_checks_only_when_allowed_and_installs_once_per_period(self):
+        installs, calls = [], []
+
+        async def install(version):
+            installs.append(version)
+        release = canned('{"tag_name": "v9.0.0"}', calls)
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder), \
+                mock.patch.object(claude_sidebar, "run", release), \
+                mock.patch.object(claude_sidebar, "install_update", install), \
+                mock.patch.object(claude_sidebar, "install_kind", lambda: "brew"):
+            asyncio.run(claude_sidebar.update_tick(1000))
+            self.assertEqual(calls, [])
+            claude_sidebar.update_answer("auto")
+            asyncio.run(claude_sidebar.update_tick(1000))
+            self.assertEqual(installs, ["9.0.0"])
+            self.assertEqual(claude_sidebar.read_updates()["attempt"], {"version": "9.0.0", "at": 1000})
+            asyncio.run(claude_sidebar.update_tick(1001))
+            self.assertEqual(len(calls), 1)
+            claude_sidebar._updates["due"] = 0
+            asyncio.run(claude_sidebar.update_tick(2000))
+            self.assertEqual((len(calls), installs), (2, ["9.0.0"]))
+            self.assertEqual(claude_sidebar.update_banner(),
+                             {"kind": "available", "version": "9.0.0", "command": "brew upgrade --cask iterm-claude-sidebar"})
+            claude_sidebar._updates["due"] = 0
+            asyncio.run(claude_sidebar.update_tick(2000 + claude_sidebar.UPDATE_EVERY))
+            self.assertEqual(installs, ["9.0.0", "9.0.0"])
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="auto"), \
+                mock.patch.object(claude_sidebar, "run", canned("")), \
+                mock.patch.object(claude_sidebar, "install_kind", lambda: "brew"):
+            asyncio.run(claude_sidebar.update_tick(1000))
+            self.assertEqual(claude_sidebar._updates["due"], 1000 + claude_sidebar.UPDATE_RETRY)
+            self.assertNotIn("checked", claude_sidebar.read_updates())
+
+        def answer_off_meanwhile(args):
+            claude_sidebar.update_answer("off")
+            return '{"tag_name": "v9.0.0"}'
+        installs.clear()
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder), \
+                mock.patch.object(claude_sidebar, "run", canned(answer_off_meanwhile)), \
+                mock.patch.object(claude_sidebar, "install_update", install), \
+                mock.patch.object(claude_sidebar, "install_kind", lambda: "brew"):
+            claude_sidebar.update_answer("auto")
+            asyncio.run(claude_sidebar.update_tick(1000))
+            self.assertEqual(installs, [])
+            self.assertEqual(claude_sidebar.read_updates(), {"consent": "off", "checked": 1000, "latest": "9.0.0"})
+            self.assertIsNone(claude_sidebar.update_banner())
+        for mode, kind in (("notify", "brew"), ("auto", "git")):
+            installs.clear()
+            with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates=mode), \
+                    mock.patch.object(claude_sidebar, "run", release), \
+                    mock.patch.object(claude_sidebar, "install_update", install), \
+                    mock.patch.object(claude_sidebar, "install_kind", lambda: kind):
+                asyncio.run(claude_sidebar.update_tick(1000))
+                self.assertEqual(installs, [])
+                self.assertEqual(claude_sidebar.update_banner()["kind"], "available")
+
+    def test_update_start_notices_a_newer_version_than_the_last_one_that_ran(self):
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder):
+            claude_sidebar.update_start(100)
+            self.assertEqual(claude_sidebar._updates["notice"], "")
+            self.assertEqual(claude_sidebar.read_updates()["seen"], claude_sidebar.VERSION)
+            self.assertEqual(claude_sidebar._updates["due"], 100 + claude_sidebar.UPDATE_FIRST_CHECK)
+            claude_sidebar.write_updates({"seen": "0.0.1", "consent": "off", "latest": "9.0.0"})
+            claude_sidebar.update_start(200)
+            # with updates off, only the notice of the update already made
+            self.assertEqual(claude_sidebar.update_banner(), {"kind": "done", "version": claude_sidebar.VERSION})
+            self.assertEqual(claude_sidebar.read_updates()["seen"], claude_sidebar.VERSION)
+            claude_sidebar.write_updates({"seen": claude_sidebar.VERSION, "consent": "auto", "checked": 150})
+            claude_sidebar.update_start(200)
+            self.assertEqual(claude_sidebar._updates["due"], 150 + claude_sidebar.UPDATE_EVERY)
+            self.assertEqual(claude_sidebar.update_banner()["kind"], "available")
+
+    def test_install_update_runs_the_updater_detached_and_reports_what_failed(self):
+        # the cask's postflight runs pkill -f with this pattern: it must stop the panel, never the updater
+        postflight = re.compile(r"/Scripts/AutoLaunch/claude_panel\.py$")
+        link = "/Users/u/.config/iterm2/AppSupport/Scripts/AutoLaunch/claude_panel.py"
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="auto"), \
+                mock.patch.object(claude_sidebar, "find_binary", lambda configured, name: "/x/brew"), \
+                mock.patch.object(claude_sidebar, "launcher", lambda: (link, "AutoLaunch/claude_panel.py")):
+            with mock.patch.object(claude_sidebar, "UPDATER", 'echo "$1|$2|$3|$CLAUDE_SIDEBAR_LINK|$CLAUDE_SIDEBAR_SCRIPT"; '
+                                   'ps -o command= -p $$; exit 3'):
+                asyncio.run(claude_sidebar.install_update("9.0.0"))
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                args, command = f.read().splitlines()[:2]
+            self.assertEqual(args, f"/x/brew|{os.getpid()}|/usr/bin/osascript|{link}|AutoLaunch/claude_panel.py")
+            self.assertTrue(postflight.search(link))
+            self.assertIsNone(postflight.search(command.rstrip()), command)
+            self.assertEqual(claude_sidebar.update_banner(),
+                             {"kind": "failed", "version": "9.0.0", "log": claude_sidebar.UPDATE_LOG.replace(
+                                 os.path.expanduser("~"), "~", 1)})
+            with mock.patch.object(claude_sidebar, "UPDATER", "exit 0"):
+                asyncio.run(claude_sidebar.install_update("9.0.0"))
+            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["installing"]), ("", ""))
+            started = time.monotonic()
+            with mock.patch.multiple(claude_sidebar, UPDATER="sleep 30", UPDATER_TIMEOUT=0.3):
+                asyncio.run(claude_sidebar.install_update("9.0.0"))
+            self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["installing"]), ("9.0.0", ""))
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                self.assertIn("stopped after", f.read())
+            with mock.patch.object(claude_sidebar, "find_binary", lambda configured, name: None):
+                asyncio.run(claude_sidebar.install_update("9.1.0"))
+            self.assertEqual(claude_sidebar._updates["failed"], "9.1.0")
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                self.assertIn("brew not found", f.read())
+
+    def test_updater_restarts_the_panel_only_when_brew_upgraded_it(self):
+        def alive(pid):
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+        brew = ('#!/bin/sh\n[ "$1" = update ] && exit 0\ncase "$FAKE" in\n'
+                '  move) rm -f "$CLAUDE_SIDEBAR_LINK"; ln -s "$NEW" "$CLAUDE_SIDEBAR_LINK" ;;\n'
+                '  stop) kill "$PANEL" ;;\n  fail) exit 1 ;;\nesac\n')
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (("brew", brew), ("osascript", '#!/bin/sh\necho "$@" >> "$OSA"\n')):
+                with open(os.path.join(folder, name), "w") as f:
+                    f.write(text)
+                os.chmod(os.path.join(folder, name), 0o755)
+            link, osa = os.path.join(folder, "claude_panel.py"), os.path.join(folder, "osa.log")
+            for fake, restarted, status in (("move", True, 0), ("stop", True, 0), ("none", False, 0), ("fail", False, 1)):
+                for stale in (link, osa):
+                    if os.path.lexists(stale):
+                        os.remove(stale)
+                os.symlink(os.path.join(folder, "0.3.0", "claude_panel.py"), link)
+                # the panel: a process nobody waits for, so that it is gone once stopped
+                panel = int(subprocess.run(["/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"],
+                                           capture_output=True, text=True).stdout)
+                env = dict(os.environ, FAKE=fake, PANEL=str(panel), NEW=os.path.join(folder, "0.3.1", "x"), OSA=osa,
+                           CLAUDE_SIDEBAR_LINK=link, CLAUDE_SIDEBAR_SCRIPT="AutoLaunch/claude_panel.py")
+                try:
+                    result = subprocess.run(["/bin/sh", "-c", claude_sidebar.UPDATER, "sh", os.path.join(folder, "brew"),
+                                             str(panel), os.path.join(folder, "osascript")], env=env, timeout=20)
+                    for _ in range(50):
+                        if not restarted or not alive(panel):
+                            break
+                        time.sleep(0.1)
+                    self.assertEqual(result.returncode, status, fake)
+                    self.assertEqual(not alive(panel), restarted, fake)
+                    self.assertEqual(os.path.exists(osa), restarted, fake)
+                    if restarted:
+                        with open(osa) as f:
+                            self.assertTrue(f.read().rstrip().endswith("AutoLaunch/claude_panel.py"), fake)
+                finally:
+                    if alive(panel):
+                        os.kill(panel, 15)
+
+    def test_api_body_has_the_cards_and_the_update_line(self):
+        async def cards(app):
+            return [{"pid": 1}]
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder), \
+                mock.patch.object(claude_sidebar, "snapshot", cards):
+            self.assertEqual(asyncio.run(claude_sidebar.api_body(None)), {"rows": [{"pid": 1}], "update": {"kind": "ask"}})
+            claude_sidebar._updates["installing"] = "9.0.0"
+            self.assertEqual(asyncio.run(claude_sidebar.api_body(None))["update"], {"kind": "installing", "version": "9.0.0"})
 
 
 if __name__ == "__main__":

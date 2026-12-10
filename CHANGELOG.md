@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- The panel updates itself. At its first start it asks whether it may; if you agree, it asks GitHub for the latest
+  release every 6 hours and, with Homebrew, runs `brew upgrade` and has iTerm2 start it again, then says
+  **Updated to …**. With a clone, or with `updates = "notify"`, it shows the command to run; `updates = "off"`
+  never asks GitHub. The new `updates` config key overrides the answer. 0.2.0 needs one update by hand.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

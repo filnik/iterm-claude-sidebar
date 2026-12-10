@@ -109,6 +109,22 @@ Changes apply on the next refresh, except `port`. An unknown `language` falls ba
 
 **Solution:** for `port`, restart the script. Check the spelling of `language`: `en`, `it`, `fr` or `de`.
 
+### How does the panel update itself?
+
+If you answered **Update by itself**, or the config says `updates = "auto"`, it asks GitHub for the latest release
+every 6 hours. With Homebrew it then runs `brew upgrade` in the background: the panel disappears for a few
+seconds, iTerm2 starts the new version, and the panel says **Updated to …**. With a clone it shows the `git pull`
+to run. See [Updates](guide/configuration.md#updates).
+
+### An update failed, or the panel did not come back after one
+
+The panel says **Could not update to …** when `brew` failed: the details are in
+`~/.cache/claude-sidebar/update.log`. If the panel says **Panel not reachable** after an update, iTerm2 did not
+start it again, for example because macOS refused to let it run the AppleScript that does it.
+
+**Solution:** start the panel from **Scripts > AutoLaunch > claude_panel.py**, or update by hand with
+`brew upgrade --cask iterm-claude-sidebar`. If macOS asks whether iTerm2 may control iTerm2, allow it.
+
 ### Do my settings survive an update?
 
 Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone and Homebrew's folders, so neither
@@ -136,9 +152,11 @@ The cask replaces the link you made to the formula.
 
 ### What does the panel send, and to whom?
 
-No telemetry. It calls `gh pr view` for the branches it shows, which talks to GitHub, and reads the board URL if
-you set one. Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`, `curl`, `defaults` (two iTerm2
-settings, read at start) and the Claude Code and Codex transcripts. Details: [local server](development.md#local-server).
+No telemetry. It calls `gh pr view` for the branches it shows, which talks to GitHub, and reads the board URL if you
+set one. If you agreed to updates, every 6 hours it asks `api.github.com` for the latest release's version, sending
+nothing else, and runs `brew` to upgrade. Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`,
+`curl`, `defaults` (two iTerm2 settings, read at start), `osascript` after an upgrade, and the Claude Code and Codex
+transcripts. Details: [local server](development.md#local-server).
 
 ### Can other programs read my sessions through the panel?
 

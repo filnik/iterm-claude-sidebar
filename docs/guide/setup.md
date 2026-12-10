@@ -35,6 +35,9 @@ symlink resolves to.
 
 ## Update
 
+The panel updates itself if you agreed when it asked, or if the config says `updates = "auto"`: see
+[Updates](configuration.md#updates). Updating by hand:
+
 With Homebrew:
 
 ```sh

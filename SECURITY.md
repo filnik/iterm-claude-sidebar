@@ -15,7 +15,9 @@ Only the latest commit on `main` gets fixes.
 ## Scope
 
 In scope: the panel's local web server (what it serves and to whom, the secret token in its address, the Host and
-Origin checks on its requests), the way it reads Claude Code and Codex transcripts, and the commands it runs.
+Origin checks on its requests), the way it reads Claude Code and Codex transcripts, the commands it runs, and its
+updates (the request to GitHub, `brew upgrade` of the cask, whose tap pins each release's checksum, and the
+restart).
 
 Out of scope: attacks that already need code running as your macOS user, since such code can read the same files
 the panel reads and the token in iTerm2's preferences.

@@ -11,7 +11,9 @@ import math
 import os
 import re
 import secrets
+import shlex
 import shutil
+import signal
 import sys
 import time
 import tomllib
@@ -31,6 +33,8 @@ DEFAULT_PORT = 47321
 # iTerm scripts do not get the login shell's PATH
 SEARCH_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 ACTIVATE_HEADER = "x-claude-sidebar"
+# "" asks in the panel; see Updates below
+UPDATE_MODES = ("", "auto", "notify", "off")
 TOOL_ID = "io.github.filnik.claude-sidebar"
 DEFAULTS = "/usr/bin/defaults"
 ITERM_DOMAIN = "com.googlecode.iterm2"
@@ -48,6 +52,13 @@ STRINGS = {
         "no_sessions": "No Claude sessions in this window", "panel_error": "Panel error: {error}",
         "unreachable": "Panel not reachable",
         "pr_open": "open", "pr_merged": "merged", "pr_closed": "closed", "pr_draft": "draft",
+        "update_ask": "Update this panel by itself? It asks GitHub for new versions every 6 hours.",
+        "update_yes": "Update by itself", "update_no": "Never",
+        "update_available": "Version {version} is available. To install it:",
+        "update_installing": "Updating to {version}: the panel restarts by itself.",
+        "update_failed": "Could not update to {version}. Details: {log}",
+        "update_done": "Updated to {version}.",
+        "update_config": "In the config, updates must be \"auto\", \"notify\" or \"off\": updates stay off until it is fixed.",
     },
     "it": {
         "thinking": "ragiona", "command": "comando: {cmd}", "finished": "finito",
@@ -57,6 +68,13 @@ STRINGS = {
         "no_sessions": "Nessuna sessione Claude in questa finestra", "panel_error": "Errore del pannello: {error}",
         "unreachable": "Pannello non raggiungibile",
         "pr_open": "aperta", "pr_merged": "mergiata", "pr_closed": "chiusa", "pr_draft": "bozza",
+        "update_ask": "Aggiornare il pannello da solo? Chiede a GitHub le nuove versioni ogni 6 ore.",
+        "update_yes": "Aggiorna da solo", "update_no": "Mai",
+        "update_available": "È disponibile la versione {version}. Per installarla:",
+        "update_installing": "Aggiornamento alla {version}: il pannello si riavvia da solo.",
+        "update_failed": "Aggiornamento alla {version} non riuscito. Dettagli: {log}",
+        "update_done": "Aggiornato alla {version}.",
+        "update_config": "Nel config, updates deve essere \"auto\", \"notify\" o \"off\": gli aggiornamenti restano spenti finché non si corregge.",
     },
     "fr": {
         "thinking": "réfléchit", "command": "commande : {cmd}", "finished": "terminé",
@@ -66,6 +84,13 @@ STRINGS = {
         "no_sessions": "Aucune session Claude dans cette fenêtre", "panel_error": "Erreur du panneau : {error}",
         "unreachable": "Panneau injoignable",
         "pr_open": "ouverte", "pr_merged": "fusionnée", "pr_closed": "fermée", "pr_draft": "brouillon",
+        "update_ask": "Mettre à jour le panneau tout seul ? Il demande à GitHub les nouvelles versions toutes les 6 heures.",
+        "update_yes": "Mettre à jour tout seul", "update_no": "Jamais",
+        "update_available": "La version {version} est disponible. Pour l'installer :",
+        "update_installing": "Mise à jour vers {version} : le panneau redémarre tout seul.",
+        "update_failed": "Échec de la mise à jour vers {version}. Détails : {log}",
+        "update_done": "Mis à jour vers {version}.",
+        "update_config": "Dans la config, updates doit valoir \"auto\", \"notify\" ou \"off\" : les mises à jour restent coupées d'ici là.",
     },
     "de": {
         "thinking": "denkt nach", "command": "Befehl: {cmd}", "finished": "fertig",
@@ -75,6 +100,13 @@ STRINGS = {
         "no_sessions": "Keine Claude-Sitzungen in diesem Fenster", "panel_error": "Fehler im Panel: {error}",
         "unreachable": "Panel nicht erreichbar",
         "pr_open": "offen", "pr_merged": "gemergt", "pr_closed": "geschlossen", "pr_draft": "Entwurf",
+        "update_ask": "Das Panel selbst aktualisieren? Es fragt GitHub alle 6 Stunden nach neuen Versionen.",
+        "update_yes": "Selbst aktualisieren", "update_no": "Nie",
+        "update_available": "Version {version} ist verfügbar. Zum Installieren:",
+        "update_installing": "Aktualisierung auf {version}: Das Panel startet sich selbst neu.",
+        "update_failed": "Aktualisierung auf {version} fehlgeschlagen. Details: {log}",
+        "update_done": "Auf {version} aktualisiert.",
+        "update_config": "In der Config muss updates \"auto\", \"notify\" oder \"off\" sein: Bis dahin bleiben Updates aus.",
     },
 }
 
@@ -105,6 +137,7 @@ def board_settings(board):
 def settings(raw):
     language = raw.get("language", "en")
     language = language if isinstance(language, str) and language in STRINGS else "en"
+    updates = raw.get("updates", "")
     accounts = [(str(a.get("label") or os.path.basename(str(a["config_dir"]).rstrip("/"))),
                  os.path.expanduser(str(a["config_dir"]))) for a in raw.get("accounts", [])]
     return {
@@ -116,6 +149,9 @@ def settings(raw):
         "alerts_dir": os.path.expanduser(str(raw.get("alerts_dir", "~/.cache/claude-sidebar/alerts"))),
         "statusline_dir": os.path.expanduser(str(raw.get("statusline_dir", "~/.cache/claude-sidebar/statusline"))),
         "board": board_settings(raw.get("board")),
+        # a wrong value turns updates off and says so in the panel, without hiding the sessions
+        "updates": updates if updates in UPDATE_MODES else "off",
+        "updates_invalid": updates not in UPDATE_MODES,
         "error": "",
     }
 
@@ -775,8 +811,10 @@ body { margin:0; padding:8px; background:var(--bg); color:var(--text);
 .actions { display:flex; justify-content:flex-end; gap:6px; margin-top:7px; }
 .actions button { border:1px solid var(--line); border-radius:5px; padding:1px 8px; background:var(--row); color:var(--text);
                   font-family:inherit; font-size:11px; cursor:pointer; }
+.update { padding:7px 8px; margin-bottom:6px; border:1px solid var(--note); border-radius:8px; background:var(--note-bg); }
+.update code { display:block; margin-top:4px; font:11px ui-monospace, Menlo, monospace; overflow-wrap:anywhere; user-select:all; }
 </style></head>
-<body><div id="list"></div>
+<body><div id="update"></div><div id="list"></div>
 <script>
 const T = __STRINGS__;
 const list = document.getElementById("list");
@@ -797,6 +835,47 @@ const notes = (r, alerts) => open !== r.iterm || !alerts.length ? "" : `
   <div class="pop">${alerts.map(a => `<div class="note"><span class="small">${esc(a.ago)}</span> ${esc(a.text)}</div>`).join("")}
     <div class="actions"><button data-act="close">${esc(T.close)}</button>
       <button data-act="read" data-last="${esc(Math.max(...alerts.map(a => a.at)))}">${esc(T.mark_read)}</button></div></div>`;
+// the update line: a question, a new version, an update under way or its outcome; closing it hides that one
+const banner = document.getElementById("update");
+let dismissed = [], answerError = "";
+try { dismissed = JSON.parse(localStorage.getItem("update-dismissed") || "[]"); } catch (e) {}
+if (!Array.isArray(dismissed)) dismissed = [];
+function showUpdate(u) {
+  const key = u ? u.kind + ":" + (u.version || "") : "";
+  let html = "";
+  if (u && !dismissed.includes(key)) {
+    if (u.kind === "ask") {
+      html = `${esc(T.update_ask)}${answerError ? `<div class="small">${esc(answerError)}</div>` : ""}<div class="actions"><button data-answer="off">${esc(T.update_no)}</button>
+        <button data-answer="auto">${esc(T.update_yes)}</button></div>`;
+    } else {
+      const text = {available: T.update_available, installing: T.update_installing, failed: T.update_failed,
+                    done: T.update_done, config: T.update_config}[u.kind] || "";
+      html = esc(text.replace("{version}", () => u.version).replace("{log}", () => u.log || ""));
+      if (u.command) html += `<code>${esc(u.command)}</code>`;
+      if (u.kind !== "installing") html += `<div class="actions"><button data-dismiss="${esc(key)}">${esc(T.close)}</button></div>`;
+    }
+  }
+  // redrawn only when it changes, so a selection in the command survives the refreshes
+  if (banner.dataset.html !== html) {
+    banner.innerHTML = html ? `<div class="update">${html}</div>` : "";
+    banner.dataset.html = html;
+  }
+}
+banner.addEventListener("click", e => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  if (button.dataset.answer) {
+    answerError = "";
+    fetch("updates/" + button.dataset.answer, {method: "POST", headers: {"X-Claude-Sidebar": "1"}})
+      .then(async r => { if (!r.ok) throw new Error(await r.text()); })
+      .catch(e => { answerError = T.panel_error.replace("{error}", () => e.message); })
+      .then(refresh);
+    return;
+  }
+  dismissed = [...dismissed.filter(k => k !== button.dataset.dismiss), button.dataset.dismiss].slice(-20);
+  try { localStorage.setItem("update-dismissed", JSON.stringify(dismissed)); } catch (e) {}
+  showUpdate(null);
+});
 let version = null, rows = null;
 function render() {
   list.innerHTML = rows.length ? rows.map(r => { const alerts = unread(r); return `
@@ -822,7 +901,10 @@ async function refresh() {
     const current = response.headers.get("X-Version");
     if (version && current !== version) return location.reload();
     version = current;
-    rows = await response.json();
+    const data = await response.json();
+    showUpdate(data.update);
+    // a server started before the update line returns the cards alone
+    rows = data.rows ?? data;
     if (rows.error) {
       list.innerHTML = empty(T.panel_error.replace("{error}", () => rows.error));
       rows = [];
@@ -916,7 +998,7 @@ async def read_request(reader):
 def check_request(method, path, headers, port, token=None):
     """Empty when the request may be served, else the HTTP status to refuse it with. Only this panel's Host values
     pass (DNS rebinding); the path must start with /<token>/ (a server started before the token existed passes
-    none); /activate needs a POST from the panel's own page, with its custom header."""
+    none); /activate and /updates need a POST from the panel's own page, with its custom header."""
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     if headers.get("host", "").lower() not in hosts:
         return "403 Forbidden"
@@ -924,7 +1006,7 @@ def check_request(method, path, headers, port, token=None):
         path = strip_token(path, token)
         if path is None:
             return "404 Not Found"
-    if path.startswith("/activate/"):
+    if path.startswith(("/activate/", "/updates/")):
         if method != "POST":
             return "405 Method Not Allowed"
         origin = headers.get("origin")
@@ -958,7 +1040,7 @@ async def serve(app, token):
             elif path == "/api":
                 async with lock:
                     if time.time() - cache["at"] > 1.5:
-                        cache["body"] = json.dumps(await module.snapshot(app)).encode()
+                        cache["body"] = json.dumps(await module.api_body(app)).encode()
                         cache["at"] = time.time()
                 ctype, body = "application/json", cache["body"]
             elif path.startswith("/activate/"):
@@ -967,6 +1049,10 @@ async def serve(app, token):
                     await session.async_activate(select_tab=True, order_window_front=True)
                     await app.async_activate()
                 ctype, body = "text/plain", b"ok"
+            elif path.startswith("/updates/"):
+                status, text = module.update_answer(path.split("/")[2])
+                ctype, body = "text/plain; charset=utf-8", text.encode()
+                cache["at"] = 0  # the next /api shows the answer
             elif path != "/":
                 status, ctype, body = "404 Not Found", "text/plain", b"not found"
             writer.write(f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
@@ -978,6 +1064,259 @@ async def serve(app, token):
             writer.close()
 
     return await asyncio.start_server(handle, "127.0.0.1", port)
+
+
+# Updates. Once the user agreed in the panel, or the config's `updates` says so, the panel asks GitHub for its latest
+# release every 6 hours. With Homebrew, "auto" installs it with `brew upgrade` and has iTerm2 start the panel again;
+# otherwise, and with "notify", the panel shows the command to run.
+VERSION = "0.2.0"
+REPO = "filnik/iterm-claude-sidebar"
+CASK = "iterm-claude-sidebar"
+UPDATE_EVERY = 6 * 3600
+UPDATE_RETRY = 600
+UPDATE_FIRST_CHECK = 60
+UPDATE_POLL = 30
+UPDATER_TIMEOUT = 1800
+OSASCRIPT = "/usr/bin/osascript"
+UPDATES_PATH = os.path.expanduser("~/.config/claude-sidebar/updates.json")
+UPDATE_LOG = os.path.expanduser("~/.cache/claude-sidebar/update.log")
+# Run detached by the panel with $1 brew, $2 the panel's pid and $3 osascript; the launcher iTerm2 started is in
+# CLAUDE_SIDEBAR_LINK and its name in iTerm2's Scripts folder in CLAUDE_SIDEBAR_SCRIPT. Not as arguments: the cask's
+# postflight stops every process whose command line ends with the launcher. After the upgrade, when the launcher's
+# link moved to the new version or the postflight stopped the panel, it stops what is left and has iTerm2 start it.
+UPDATER = r"""
+before=$(readlink "$CLAUDE_SIDEBAR_LINK" 2>/dev/null)
+"$1" update --quiet || echo "brew update failed: upgrading with the taps as they are"
+HOMEBREW_NO_AUTO_UPDATE=1 "$1" upgrade --cask iterm-claude-sidebar
+status=$?
+if [ "$(readlink "$CLAUDE_SIDEBAR_LINK" 2>/dev/null)" != "$before" ] || ! kill -0 "$2" 2>/dev/null; then
+  kill "$2" 2>/dev/null && sleep 1
+  "$3" -e 'on run argv' -e 'tell application "iTerm2" to launch API script named (item 1 of argv)' -e 'end run' \
+    "$CLAUDE_SIDEBAR_SCRIPT" || status=1
+fi
+exit $status
+"""
+# kept across reloads: when the next check is due, the latest release seen, the update under way or failed, and
+# the update loop's task, which must stay referenced to keep running
+_updates = globals().setdefault("_updates", {"due": 0, "latest": "", "installing": "", "failed": "", "notice": ""})
+_background = globals().setdefault("_background", set())
+
+
+def parse_version(text):
+    """(major, minor, patch) of "1.2.3" or "v1.2.3", else None."""
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(text).strip())
+    return tuple(int(n) for n in match.groups()) if match else None
+
+
+def is_newer(candidate, than):
+    new, old = parse_version(candidate), parse_version(than)
+    return bool(new and old and new > old)
+
+
+def install_kind(path=None):
+    """"brew" when this file is in the cask's folder, "git" in a clone (or worktree), else ""."""
+    real = os.path.realpath(path or __file__)
+    if f"/Caskroom/{CASK}/" in real:
+        return "brew"
+    return "git" if os.path.exists(os.path.join(os.path.dirname(real), ".git")) else ""
+
+
+def launcher():
+    """(the launcher iTerm2 started, or "", its name in iTerm2's Scripts folder), to start it again after an
+    upgrade."""
+    path = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if os.path.basename(path) != "claude_panel.py":
+        return "", "AutoLaunch/claude_panel.py"
+    _, found, name = path.rpartition("/Scripts/")
+    return path, name if found else "AutoLaunch/claude_panel.py"
+
+
+def read_updates():
+    """The update state the panel keeps: the user's answer, the last version that ran, the last check and its
+    result, and the last upgrade tried."""
+    try:
+        with open(UPDATES_PATH) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def write_updates(state):
+    os.makedirs(os.path.dirname(UPDATES_PATH), exist_ok=True)
+    with open(UPDATES_PATH + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(UPDATES_PATH + ".tmp", UPDATES_PATH)
+
+
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def update_mode(state):
+    """auto, notify, off or ask: "off" while the config cannot be used, so that its error never turns updates on;
+    else the config's `updates`, else the user's answer in the panel, else "ask"."""
+    if CONFIG["error"] or CONFIG["updates_invalid"]:
+        return "off"
+    consent = state.get("consent")
+    return CONFIG["updates"] or (consent if consent in ("auto", "off") else "ask")
+
+
+def update_answer(answer):
+    """Stores the user's answer to the panel's question, "auto" or "off": (HTTP status, text) of the reply. A yes
+    checks at the next round."""
+    if answer not in ("auto", "off"):
+        return "400 Bad Request", "bad request"
+    state = read_updates()
+    state["consent"] = answer
+    try:
+        write_updates(state)
+    except OSError as error:
+        return "500 Internal Server Error", f"{UPDATES_PATH.replace(os.path.expanduser('~'), '~', 1)}: {error}"
+    if answer == "auto":
+        _updates["due"] = 0
+    return "200 OK", "ok"
+
+
+async def latest_release():
+    """The version of the latest GitHub release, or "" when GitHub cannot be asked."""
+    out = await run("/usr/bin/curl", "-fsS", "--max-time", "10", "-H", "Accept: application/vnd.github+json",
+                    f"https://api.github.com/repos/{REPO}/releases/latest")
+    try:
+        tag = str(json.loads(out)["tag_name"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return tag.lstrip("v") if parse_version(tag) else ""
+
+
+def update_start(now):
+    """At each start: the "updated" notice when this version is newer than the last one that ran, the latest
+    release the last check found, and the next check: a minute from now, or 6 hours after the last one."""
+    state = read_updates()
+    seen = state.get("seen", "")
+    if is_newer(VERSION, seen):
+        _updates["notice"] = VERSION
+    if parse_version(state.get("latest", "")):
+        _updates["latest"] = state["latest"]
+    if seen != VERSION:
+        state["seen"] = VERSION
+        try:
+            write_updates(state)
+        except OSError:
+            pass
+    checked = number(state.get("checked"))
+    soonest = now + UPDATE_FIRST_CHECK
+    _updates["due"] = soonest if checked is None else max(soonest, checked + UPDATE_EVERY)
+
+
+def log_update(text):
+    try:
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(UPDATE_LOG, "a") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
+
+
+async def install_update(version):
+    """Runs UPDATER detached, so that it outlives the panel, and waits for it, at most UPDATER_TIMEOUT. UPDATER stops
+    the panel when brew upgraded it: still running at the end means brew upgraded nothing, for an error (failed) or
+    because the tap does not have the release yet (exit 0, tried again at a later check)."""
+    _updates.update(failed="", installing=version)
+    code = -1
+    try:
+        brew = find_binary(None, "brew")
+        with open(UPDATE_LOG, "w") as log:
+            if not brew:
+                log.write(f"brew not found on PATH or in {', '.join(SEARCH_DIRS)}\n")
+                return
+            link, script = launcher()
+            proc = await asyncio.create_subprocess_exec(
+                "/bin/sh", "-c", UPDATER, "sh", brew, str(os.getpid()), OSASCRIPT,
+                env=dict(os.environ, CLAUDE_SIDEBAR_LINK=link, CLAUDE_SIDEBAR_SCRIPT=script),
+                stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        try:
+            code = await asyncio.wait_for(proc.wait(), UPDATER_TIMEOUT)
+        except TimeoutError:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                await asyncio.wait_for(proc.wait(), 5)
+            except (ProcessLookupError, TimeoutError):
+                pass
+            log_update(f"stopped after {UPDATER_TIMEOUT} seconds")
+    except OSError as error:
+        log_update(f"could not run the update: {error}")
+    finally:
+        _updates["installing"] = ""
+        if code:
+            _updates["failed"] = version
+
+
+async def update_tick(now):
+    """Asks GitHub for the latest release when a check is due, again after UPDATE_RETRY when GitHub did not answer;
+    in "auto" mode with Homebrew, installs a newer one. An upgrade is tried at most once per UPDATE_EVERY, also
+    across restarts."""
+    if update_mode(read_updates()) in ("ask", "off") or now < _updates["due"] or _updates["installing"]:
+        return
+    latest = await latest_release()
+    _updates["due"] = now + (UPDATE_EVERY if latest else UPDATE_RETRY)
+    if not latest:
+        return
+    _updates["latest"] = latest
+    state = read_updates()  # again: the user may have answered while GitHub was asked
+    tried = number((state.get("attempt") or {}).get("at") if isinstance(state.get("attempt"), dict) else None)
+    install = (update_mode(state) == "auto" and install_kind() == "brew" and is_newer(latest, VERSION)
+               and not (tried is not None and now - tried < UPDATE_EVERY))
+    state.update(checked=now, latest=latest)
+    if install:
+        state["attempt"] = {"version": latest, "at": now}
+    try:
+        write_updates(state)
+    except OSError:
+        return  # with no record of the attempt, an upgrade could repeat at every start
+    if install:
+        await install_update(latest)
+
+
+def update_banner():
+    """What the panel's update line shows, or None. With updates off, only the notice of an update already made."""
+    if _updates["installing"]:
+        return {"kind": "installing", "version": _updates["installing"]}
+    if CONFIG["updates_invalid"]:
+        return {"kind": "config"}
+    mode = update_mode(read_updates())
+    if mode == "ask":
+        return {"kind": "ask"}
+    if mode != "off" and _updates["failed"]:
+        return {"kind": "failed", "version": _updates["failed"],
+                "log": UPDATE_LOG.replace(os.path.expanduser("~"), "~", 1)}
+    if mode != "off" and is_newer(_updates["latest"], VERSION):
+        folder = os.path.dirname(os.path.realpath(__file__))
+        command = {"brew": f"brew upgrade --cask {CASK}", "git": f"git -C {shlex.quote(folder)} pull"}.get(
+            install_kind(), f"https://github.com/{REPO}/releases/latest")
+        return {"kind": "available", "version": _updates["latest"], "command": command}
+    if _updates["notice"]:
+        return {"kind": "done", "version": _updates["notice"]}
+    return None
+
+
+async def api_body(app):
+    """What /api returns: the cards, or the error that stops them, and the update line."""
+    return {"rows": await snapshot(app), "update": update_banner()}
+
+
+async def update_loop():
+    """Runs the update checks for as long as the script runs, each round with the code live() loaded."""
+    try:
+        live().update_start(time.time())
+    except Exception as error:
+        print(f"Update start failed: {error!r}")
+    while True:
+        try:
+            await live().update_tick(time.time())
+        except Exception as error:  # a check must never stop the panel
+            print(f"Update check failed: {error!r}")
+        await asyncio.sleep(UPDATE_POLL)
 
 
 async def iterm_setting(key):
@@ -1041,6 +1380,10 @@ async def main(connection):
     tools_never_picked = first_start and await iterm_setting("ToolbeltTools") == ""
     await iterm2.tool.async_register_web_view_tool(
         connection, "Claude", TOOL_ID, False, f"http://127.0.0.1:{CONFIG['port']}/{token}/")
+    # main() must return: iterm2.run_forever ends the script when iTerm2 quits only after main() returned
+    task = asyncio.ensure_future(update_loop())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
     if first_start:
         await open_toolbelt(connection, hide_profiles=tools_never_picked)
 

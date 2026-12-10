@@ -13,7 +13,8 @@
 | `.github/dependabot.yml` | Weekly updates of the GitHub Actions, which the CI pins by commit SHA |
 
 The panel uses only the standard library and the `iterm2` module. It calls `/usr/bin/git`, `/bin/ps`,
-`/usr/sbin/lsof`, `/usr/bin/curl` and `/usr/bin/defaults` by these paths, and `claude` and `gh` as configured.
+`/usr/sbin/lsof`, `/usr/bin/curl`, `/usr/bin/defaults`, `/bin/sh` and `/usr/bin/osascript` by these paths,
+`claude` and `gh` as configured, and `brew` from `PATH` or the usual Homebrew folders.
 
 ## Tests
 
@@ -59,6 +60,38 @@ and ticks **Show Toolbelt**, through the main menu items `Toolbelt.Profiles` and
 These items are disabled with no window open, so each step waits up to 2 minutes for one. A step that still fails,
 or leaves the item unchanged, is printed to the script's Console and skipped; the panel works all the same.
 
+## Updates
+
+The panel's version is `VERSION` in `claude_sidebar.py`; a test checks that it is the newest version in
+[CHANGELOG.md](../CHANGELOG.md). `main()` starts `update_loop()` as a task and returns: `iterm2.run_forever` ends
+the script when iTerm2 quits only once `main()` has returned. The loop runs a round every 30 seconds with the code
+`live()` loaded, and keeps its state in `~/.config/claude-sidebar/updates.json`:
+
+1. `update_start()`, once: if `VERSION` is newer than the `seen` version, the panel says **Updated to …**; then
+   `seen` becomes `VERSION`. The last check's `latest` is shown again, and the first check is due a minute later,
+   or 6 hours after the last `checked`.
+2. `update_tick()`: nothing while the mode is `ask` or `off`. The mode is `off` while the config has an error or a
+   wrong `updates`; else it is the config's `updates`, else the `consent` the page stored with a POST to
+   `/updates/auto` or `/updates/off`. When a check is due, `curl` asks
+   `api.github.com/repos/filnik/iterm-claude-sidebar/releases/latest` for `tag_name`: the next check is 6 hours
+   later, or 10 minutes if GitHub did not answer.
+3. In `auto` mode, with the module in the cask's folder (`/Caskroom/iterm-claude-sidebar/`), a newer release and
+   no attempt in the last 6 hours, `update_tick()` reads the state again (the user may have answered meanwhile),
+   stores the attempt, and `install_update()` runs `UPDATER` with `/bin/sh` in a new session, its output in
+   `~/.cache/claude-sidebar/update.log`, for at most 30 minutes. It runs `brew update` and
+   `brew upgrade --cask iterm-claude-sidebar`. If the AutoLaunch link then points elsewhere (brew upgraded) or
+   the panel is gone (the cask's postflight stopped it), it stops the panel if needed and asks iTerm2 with
+   AppleScript, `launch API script named "AutoLaunch/claude_panel.py"`, to start it again. The launcher's path
+   and name reach `UPDATER` in environment variables, never as arguments: the postflight's `pkill -f` stops
+   every process whose command line ends with the launcher.
+4. If the panel is still running when `UPDATER` ends, brew upgraded nothing: a non-zero exit or a timeout shows
+   **Could not update to …**, and exit 0 (the tap does not have the release yet) leaves the release to the next
+   attempt.
+
+`/api` returns `{"rows": <the cards or an error>, "update": <the update line>}`; the page handles a server
+started before the update line, which returns the cards alone. `/updates/` needs the same POST, header and Origin
+as `/activate`.
+
 ## Live reload
 
 Every request to the server calls `live()`. It compares the modification times of `claude_sidebar.py` and the
@@ -92,8 +125,8 @@ Reporting a vulnerability: [SECURITY.md](../SECURITY.md).
 
 ## Releasing
 
-1. Move the `Unreleased` notes in [CHANGELOG.md](../CHANGELOG.md) under the new version and today's date, and
-   commit.
+1. Move the `Unreleased` notes in [CHANGELOG.md](../CHANGELOG.md) under the new version and today's date, set
+   `VERSION` in `claude_sidebar.py` to it (a test checks the two match), and commit.
 2. Tag the commit, push the tag and publish a GitHub release for it, with that version's changelog section as
    the notes (example for 0.1.0):
 

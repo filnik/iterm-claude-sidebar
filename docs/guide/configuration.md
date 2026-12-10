@@ -18,6 +18,7 @@ the panel shows `Panel error:` with the file and the problem instead of the sess
 | `gh` | searched | Path of `gh`, searched the same way; without it the panel shows no pull requests |
 | `alerts_dir` | `~/.cache/claude-sidebar/alerts` | Where hooks write [notifications](integrations.md#notifications) |
 | `statusline_dir` | `~/.cache/claude-sidebar/statusline` | Where a status-line script writes [session repositories](integrations.md#repository-of-a-session) |
+| `updates` | asked in the panel | `"auto"`, `"notify"` or `"off"`, see [Updates](#updates) |
 | `[[accounts]]` | one account in `~/.claude` | See [Accounts](#accounts) |
 | `[board]` | off | See [Board](integrations.md#board) |
 
@@ -44,3 +45,23 @@ config_dir = "~/.claude-work"
 
 `language` sets the panel's words and time units: `en` (English), `it` (Italian), `fr` (French) or `de`
 (German). Any other value falls back to `en`.
+
+## Updates
+
+At its first start the panel asks **Update this panel by itself?** and keeps the answer in
+`~/.config/claude-sidebar/updates.json`. The `updates` key, when set, wins over the answer and the question is not
+asked:
+
+| Value | What the panel does |
+|---|---|
+| `"auto"` | Asks GitHub for the latest release every 6 hours. With Homebrew it runs `brew update` and `brew upgrade --cask iterm-claude-sidebar`, then iTerm2 starts it again; with a clone it shows the `git pull` to run |
+| `"notify"` | Asks GitHub every 6 hours and shows the version and the command to run |
+| `"off"` | Never asks GitHub |
+
+Any other value counts as `"off"`, and the panel says so until you fix it. While the config file has an error,
+updates are off too, so that a typo never turns them on.
+
+The first check comes a minute after the script starts, or 6 hours after the last check if that is later; when
+GitHub does not answer, the next try is 10 minutes later. An upgrade is tried at most once every 6 hours, also
+across restarts, and stopped after 30 minutes; its output goes to `~/.cache/claude-sidebar/update.log`. After it
+the panel says **Updated to …** once. **Close** hides an update line for that version.
