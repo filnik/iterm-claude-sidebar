@@ -1,13 +1,13 @@
 # <img src="docs/img/icon.png" width="40" align="absmiddle" alt=""> iterm-claude-sidebar
 
 An iTerm2 Toolbelt panel that lists the Claude Code sessions of the front window, with their subagents, Codex
-runs, branch, pull request, listening ports and notifications.
+runs, branch, pull request and listening ports, and posts a macOS notification when a session waits for you.
 
 [![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-0070BA?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/screenunix)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
-  <img src="docs/img/hero-light.png" alt="The Claude panel in iTerm2's Toolbelt, listing Claude Code sessions">
+  <img src="docs/img/hero-light.png" alt="The Claude panel in iTerm2's Toolbelt, listing Claude Code sessions, with the macOS notification for the one that is waiting">
 </picture>
 
 One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.1` and refreshes it every 2 s.
@@ -19,8 +19,10 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 - Title, folder, model, the tool running now and the time since the last activity.
 - Branch and pull request state from `gh`, and the TCP ports the session's processes listen on.
 - Running subagents and `codex exec` runs, each with its current step; red after 5 minutes without activity.
-- macOS notifications when a session waits for you, in any iTerm2 window, with no hook needed; 💬 for alerts
-  written by your own hooks, and an optional stage label from a board tool.
+- A macOS notification when a session starts waiting for you, for a permission or an answer, in any iTerm2
+  window and with no hook to set up; click it to bring back that tab. The tab you are looking at stays quiet.
+- 💬 on the card for alerts written by your own hooks, notified the same way, and an optional stage label from a
+  board tool.
 - Updates itself, if you agree when the panel asks: a look at GitHub's latest release every 6 hours, and with
   Homebrew the upgrade and restart on its own. Otherwise an **Update now** button installs a new version.
 - Several Claude Code accounts; English, Italian, French or German.
