@@ -19,6 +19,9 @@ preflight → version → changelog → stop 1: commit + tag + push (maintainer)
   `"auto"` mode with Homebrew, runs `brew update` and `brew upgrade --cask iterm-claude-sidebar`. A release
   published while the tap still has the old version makes those panels record a failed upgrade, retried only 6
   hours later. So: tag first (the cask downloads the tag's tarball), then the cask and its CI, then the release.
+  This works because the cask's livecheck reads the repository's tags (`strategy :git`): `brew audit --online`, in
+  step 5 and in the tap's CI, refuses a version that livecheck does not find, and `:github_latest` would not find it
+  before the release. Keep `strategy :git`.
 - **Commits, tags and pushes are the maintainer's.** A hook (`block-git-write.sh`) blocks them for Claude. Write
   the exact command to this session's `<scratchpad>/approve.sh` with the Write tool (a Bash heredoc holding a commit
   trips the guard), show it, and ask for `/approve`. If `/approve` says it cannot push, give `! approve`. One
@@ -102,10 +105,12 @@ mkdir -p "$T/Casks" && cp Casks/iterm-claude-sidebar.rb "$T/Casks/"
 export HOMEBREW_NO_REQUIRE_TAP_TRUST=1 HOMEBREW_NO_AUTO_UPDATE=1
 brew style --cask filnik/tap/iterm-claude-sidebar
 brew audit --cask --strict --online filnik/tap/iterm-claude-sidebar
-rm -rf "$(brew --repository)/Library/Taps/filnik"
+brew livecheck --cask filnik/tap/iterm-claude-sidebar          # <VERSION> ==> <VERSION>
+rm -rf "$(brew --repository)/Library/Taps/filnik"; rm -f ~/Library/Caches/Homebrew/downloads/*--iterm-claude-sidebar-<VERSION>.tar.gz
 ```
 
-Both must pass. `brew livecheck` comes in step 8: until the release is published it still finds the old version.
+All three must pass. If the audit says the version differs from the one retrieved by livecheck, the cask's
+livecheck no longer reads tags: see the rule above.
 
 ## 6. Stop 2: tap commit and push (maintainer)
 
@@ -140,8 +145,7 @@ Outside the sandbox:
   `tag_name` `v<VERSION>`;
 - `gh release view v<VERSION> --json isDraft,isPrerelease,body` shows a release that is neither a draft nor a
   pre-release, and its body is the changelog section;
-- `brew livecheck --cask filnik/tap/iterm-claude-sidebar`, through the temporary tap of step 5 (created and removed
-  the same way), says `<VERSION> ==> <VERSION>`.
+- `https://github.com/filnik/iterm-claude-sidebar/releases/latest` redirects to `v<VERSION>`.
 
 ## 9. Report
 

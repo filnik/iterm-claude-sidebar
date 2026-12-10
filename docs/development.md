@@ -161,21 +161,29 @@ Reporting a vulnerability: [SECURITY.md](../SECURITY.md).
 
 1. Move the `Unreleased` notes in [CHANGELOG.md](../CHANGELOG.md) under the new version and today's date, set
    `VERSION` in `claude_sidebar.py` to it (a test checks the two match), and commit.
-2. Tag the commit, push the tag and publish a GitHub release for it, with that version's changelog section as
-   the notes (example for 0.1.0):
+2. Tag the commit and push the tag (example for 0.1.0):
 
    ```sh
    git tag -a v0.1.0 -m v0.1.0
    git push origin main v0.1.0
-   gh release create v0.1.0 --verify-tag --title v0.1.0 \
-     --notes "$(awk '/^## \[0\.1\.0\]/{f=1;next} /^(## |\[)/{f=0} f' CHANGELOG.md)"
    ```
 
 3. In the tap, [filnik/homebrew-tap](https://github.com/filnik/homebrew-tap), set `version` in
    `Casks/iterm-claude-sidebar.rb` to the new tag's version and `sha256` to its tarball's checksum
    (`curl -sL <url> | shasum -a 256`), run `brew audit --cask --strict --online filnik/tap/iterm-claude-sidebar`,
    then commit and push. The tap's CI runs `brew style`, the audit and `brew livecheck` again, and installs and
-   uninstalls the cask.
+   uninstalls the cask. The cask's livecheck reads the tags, so the audit accepts the version before the release.
+4. When the tap's CI passes, publish a GitHub release for the tag, with that version's changelog section as the
+   notes:
+
+   ```sh
+   gh release create v0.1.0 --verify-tag --title v0.1.0 \
+     --notes "$(awk '/^## \[0\.1\.0\]/{f=1;next} /^(## |\[)/{f=0} f' CHANGELOG.md)"
+   ```
+
+   The release comes last because every panel finds new versions through it: published before the tap has the
+   version, it makes the panels in `"auto"` mode try an upgrade that finds nothing, and wait 6 hours to try again.
+   With `/build-release` in Claude Code, an agent runs these steps and checks each one.
 
 ## Contributing
 
