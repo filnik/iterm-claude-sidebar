@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Added
 
 - The panel posts a macOS notification, through iTerm2, when a Claude session starts waiting for you and when a
@@ -86,7 +88,8 @@ All notable changes to this project are documented in this file. The format is b
 - User guide, FAQ and development notes under `docs/`; unit tests and a read-only CI workflow; Dependabot
   updates for the pinned GitHub Actions.
 
-[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.4.0
 [0.3.2]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.3.2
 [0.3.1]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.3.1
 [0.3.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.3.0
