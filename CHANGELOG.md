@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- **Update now** in a clone starts the panel again after `git pull`, as with Homebrew, so changes to `main()`,
+  `serve()` and the launcher apply too; it relied on live reload, which leaves them out.
+
 ## [0.3.2] - 2026-12-10
 
 ### Added

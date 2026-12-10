@@ -22,8 +22,10 @@ The panel uses only the standard library and the `iterm2` module. It calls `/usr
 python3 -m unittest -v test_claude_sidebar
 ```
 
-They need Python 3.11 or later and no iTerm2: they point `CLAUDE_SIDEBAR_CONFIG` at `/dev/null`, so the
-machine's own config is never read, and they fake the commands the panel runs.
+They need Python 3.11 or later and no iTerm2: they point `CLAUDE_SIDEBAR_CONFIG` at a file that does not exist,
+so the machine's own config is never read, and they fake the commands the panel runs. Not `/dev/null`: its
+modification time changes whenever something writes to it, and live reload would then reload the module and drop
+what a test patched.
 
 ## How a refresh works
 
@@ -80,11 +82,11 @@ the script when iTerm2 quits only once `main()` has returned. The loop runs a ro
    stores the attempt, and `install_update()` runs `UPDATER` with `/bin/sh` in a new session, its output in
    `~/.cache/claude-sidebar/update.log`, for at most 30 minutes. It runs `brew update` and
    `brew upgrade --cask iterm-claude-sidebar`. If the AutoLaunch link then points elsewhere (brew upgraded) or
-   the panel is gone (the cask's postflight stopped it), it stops the panel if needed and asks iTerm2 with
+   the panel is gone (a cask before 0.3.1 stopped it), it stops the panel if needed and asks iTerm2 with
    AppleScript, `launch API script named "AutoLaunch/claude_panel.py"`, to start it again (`RELAUNCH`, which
    first waits up to 5 seconds for the panel to free its port). The launcher's path and name reach `UPDATER` in
    environment variables, never as arguments: the postflight's `pkill -f` signals every process whose command
-   line ends with the launcher.
+   line ends with the launcher, and must never find `UPDATER`.
 4. If the panel is still running when `UPDATER` ends, brew upgraded nothing: a non-zero exit or a timeout shows
    **Could not update to …**, and exit 0 (the tap does not have the release yet) leaves the release to the next
    attempt.
@@ -92,14 +94,17 @@ the script when iTerm2 quits only once `main()` has returned. The loop runs a ro
 An upgrade made by hand restarts the panel too. The cask's postflight sends `SIGUSR1` to every process whose
 command line ends with the launcher, after it linked the new version. The panel handles it with
 `restart_after_upgrade()`, which runs `RESTARTER` detached: the same `RELAUNCH`, so iTerm2 starts the version
-the link now points to. During the panel's own update it ignores the signal, and `UPDATER` restarts it. A panel
-older than 0.3.1 does not handle `SIGUSR1` and stops, as with the `SIGTERM` the postflight sent before. The page
-in the Toolbelt follows the new address by itself: iTerm2 loads the URL the new start registers.
+the link now points to. A panel older than 0.3.1 does not handle `SIGUSR1` and stops, as with the `SIGTERM` the
+postflight sent before. In the panel's own update brew runs under the panel, and `pgrep` and `pkill` skip their
+ancestors: the postflight finds the panel only with `pgrep -a`, sends nothing and says that the update starts the
+new version, which `UPDATER` does. The panel would ignore the signal then anyway. The page in the Toolbelt
+follows the new address by itself: iTerm2 loads the URL the new start registers.
 
 The page's **Update now** (on an `available` line) and **Try again** (on a `failed` one) POST `/updates/now`:
 `update_now()` records the attempt and runs `install_update()`, or `pull_update()` in a clone, as a task of the
 server's loop, past the 6 hours between attempts. `pull_update()` runs `git pull --ff-only` with
-`GIT_TERMINAL_PROMPT=0` for at most 2 minutes; live reload then loads the new code. The line has `install: true`
+`GIT_TERMINAL_PROMPT=0` for at most 2 minutes, then `restart_after_upgrade()`, as after brew: live reload alone
+would leave out changes to `main()`, `serve()` and the launcher. The line has `install: true`
 only with brew or a clone; elsewhere it carries the release URL as `command`.
 
 `/api` returns `{"rows": <the cards or an error>, "update": <the update line>}`; the page handles a server

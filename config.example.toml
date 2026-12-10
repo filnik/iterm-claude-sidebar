@@ -14,9 +14,9 @@ port = 47321
 # claude = "~/.local/bin/claude"
 # gh = "/opt/homebrew/bin/gh"
 
-# Updates: "auto" installs new releases by itself (with Homebrew; a clone gets the command to run), "notify" only
-# says that one is out, "off" never asks GitHub. When unset, the panel asks at its first start and keeps the answer
-# in ~/.config/claude-sidebar/updates.json. Applies at the next check.
+# Updates: "auto" installs new releases by itself (with Homebrew; a clone gets an Update now button), "notify" only
+# says that one is out, with the same button, "off" never asks GitHub. When unset, the panel asks at its first start
+# and keeps the answer in ~/.config/claude-sidebar/updates.json. Applies at the next check.
 # updates = "auto"
 
 # Folder where your hooks write notifications: one <iTerm session id>.jsonl file per session.

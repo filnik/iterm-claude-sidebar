@@ -118,13 +118,14 @@ If you answered **Update by itself**, or the config says `updates = "auto"`, it 
 every 6 hours. With Homebrew it then runs `brew upgrade` in the background: the panel disappears for a few
 seconds, iTerm2 starts the new version, and the panel says **Updated to …**. With a clone, or with
 `updates = "notify"`, it says that a version is available: **Update now** runs `brew upgrade`, or `git pull` in a
-clone, after which the panel loads the new code by itself. See [Updates](guide/configuration.md#updates).
+clone, and the panel starts again with the new version. See [Updates](guide/configuration.md#updates).
 
 ### An update failed, or the panel did not come back after one
 
 The panel says **Could not update to …** when `brew` or `git pull` failed: the details are in
-`~/.cache/claude-sidebar/update.log`, and **Try again** runs the update once more. If the panel says **Panel not reachable** after an update, iTerm2 did not
-start it again, for example because macOS refused to let it run the AppleScript that does it.
+`~/.cache/claude-sidebar/update.log`, and **Try again** runs the update once more. If the panel is empty or says
+**Panel not reachable** after an update, iTerm2 did not start it again, for example because macOS refused to let
+it run the AppleScript that does it.
 
 **Solution:** start the panel from **Scripts > AutoLaunch > claude_panel.py**, or update by hand with
 `brew upgrade --cask iterm-claude-sidebar`. If macOS asks whether iTerm2 may control iTerm2, allow it.
@@ -136,7 +137,9 @@ Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone and
 
 ### How do I update?
 
-`brew upgrade --cask iterm-claude-sidebar`: the panel starts again with the new version. With a clone, `git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
+The panel updates itself if you agreed when it asked; otherwise press **Update now** when it says a version is
+available. By hand, `brew upgrade --cask iterm-claude-sidebar`, and the panel starts again with the new version;
+with a clone, `git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
 
 ### The panel is empty after `brew upgrade`
 
@@ -159,7 +162,8 @@ The cask replaces the link you made to the formula.
 
 No telemetry. It calls `gh pr view` for the branches it shows, which talks to GitHub, and reads the board URL if you
 set one. If you agreed to updates, every 6 hours it asks `api.github.com` for the latest release's version, sending
-nothing else, and runs `brew` to upgrade. Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`,
+nothing else, and runs `brew` to upgrade. **Update now** in a clone runs `git pull` from the clone's remote.
+Everything else is local: `claude agents --json`, `ps`, `lsof`, `git`,
 `curl`, `defaults` (two iTerm2 settings, read at start), `osascript` after an upgrade, and the Claude Code and Codex
 transcripts. Details: [local server](development.md#local-server).
 

@@ -1298,20 +1298,17 @@ PULL_TIMEOUT = 120
 
 
 async def pull_update(version, folder=None):
-    """Update now in a clone: `git pull --ff-only` in its folder, output in UPDATE_LOG; live() then loads the new
-    code at the next refresh. A failure, a non-zero exit or PULL_TIMEOUT, shows Could not update."""
+    """Update now in a clone: `git pull --ff-only` in its folder, output in UPDATE_LOG, then the panel starts again,
+    as after brew: live reload alone would leave out changes to main(), serve() and the launcher. A failure, a
+    non-zero exit or PULL_TIMEOUT, shows Could not update."""
     _updates.update(failed="", installing=version)
     folder = folder or os.path.dirname(os.path.realpath(__file__))
     code = -1
     try:
-        git = find_binary(None, "git")
         os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
         with open(UPDATE_LOG, "w") as log:
-            if not git:
-                log.write(f"git not found on PATH or in {', '.join(SEARCH_DIRS)}\n")
-                return
             proc = await asyncio.create_subprocess_exec(
-                git, "-C", folder, "pull", "--ff-only", env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+                GIT, "-C", folder, "pull", "--ff-only", env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
                 stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log)
         try:
             code = await asyncio.wait_for(proc.wait(), PULL_TIMEOUT)
@@ -1325,15 +1322,8 @@ async def pull_update(version, folder=None):
         _updates["installing"] = ""
         if code:
             _updates["failed"] = version
-        else:
-            # said now, and not again at the next start
-            _updates["notice"] = version
-            state = read_updates()
-            state["seen"] = version
-            try:
-                write_updates(state)
-            except OSError:
-                pass
+    if not code:
+        restart_after_upgrade()  # the new start says Updated to …
 
 
 async def update_tick(now):
@@ -1363,8 +1353,8 @@ async def update_tick(now):
 
 
 def restart_after_upgrade(pid=None):
-    """SIGUSR1, which the cask's postflight sends once brew linked a new version: runs RESTARTER, which stops this
-    panel and has iTerm2 start the new one. Ignored while the panel's own update runs, as UPDATER starts it then,
+    """SIGUSR1, which the cask's postflight sends once brew linked a new version, and a git pull of Update now:
+    runs RESTARTER, which stops this panel and has iTerm2 start the new one. Ignored while the panel's own update runs, as UPDATER starts it then,
     and once a restart is under way. The signal stops versions before 0.3.1, which do not handle it."""
     if _updates["installing"] or _updates.get("restarting"):
         return
@@ -1372,7 +1362,7 @@ def restart_after_upgrade(pid=None):
     try:
         os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
         with open(UPDATE_LOG, "a") as log:
-            log.write("brew linked a new version: starting the panel again\n")
+            log.write("a new version is in place: starting the panel again\n")
             log.flush()
             _background.add(subprocess.Popen(
                 ["/bin/sh", "-c", RESTARTER, "sh", str(pid or os.getpid()), OSASCRIPT],

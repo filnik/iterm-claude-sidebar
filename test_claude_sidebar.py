@@ -803,25 +803,27 @@ stages = ["Plan", "Code"]
                     "kind": "available", "version": "9.0.0",
                     "command": "https://github.com/filnik/iterm-claude-sidebar/releases/latest"})
 
-    def test_pull_update_pulls_the_clone_and_reports_what_failed(self):
+    def test_pull_update_pulls_the_clone_restarts_the_panel_and_reports_what_failed(self):
         def git(*args, cwd=None):
             subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                            env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                                     GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
-        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="notify"):
+        restarts = []
+        # the real restart stops the process it runs in
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="notify"), \
+                mock.patch.object(claude_sidebar, "restart_after_upgrade", lambda: restarts.append(True)):
             origin, clone = os.path.join(folder, "origin"), os.path.join(folder, "clone")
             git("init", "-q", "-b", "main", origin)
             git("commit", "-q", "--allow-empty", "-m", "one", cwd=origin)
             git("clone", "-q", origin, clone)
             git("commit", "-q", "--allow-empty", "-m", "two", cwd=origin)
             asyncio.run(claude_sidebar.pull_update("9.0.0", folder=clone))
-            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["notice"]), ("", "9.0.0"))
-            self.assertEqual(claude_sidebar.read_updates()["seen"], "9.0.0")
+            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["installing"]), ("", ""))
+            self.assertEqual(restarts, [True])
             log = subprocess.run(["git", "-C", clone, "log", "-1", "--format=%s"], capture_output=True, text=True)
             self.assertEqual(log.stdout.strip(), "two")
-            claude_sidebar._updates["notice"] = ""
             asyncio.run(claude_sidebar.pull_update("9.1.0", folder=os.path.join(folder, "not-a-clone")))
-            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["notice"]), ("9.1.0", ""))
+            self.assertEqual((claude_sidebar._updates["failed"], restarts), ("9.1.0", [True]))
             with open(claude_sidebar.UPDATE_LOG) as f:
                 self.assertIn("not-a-clone", f.read())
 
@@ -875,7 +877,7 @@ stages = ["Plan", "Code"]
             proc.wait(10)
             with open(claude_sidebar.UPDATE_LOG) as f:
                 lines = f.read().splitlines()
-            self.assertEqual(lines[:2], ["brew linked a new version: starting the panel again",
+            self.assertEqual(lines[:2], ["a new version is in place: starting the panel again",
                                          "123|osa|AutoLaunch/claude_panel.py"])
             # the cask's postflight signals every process whose command line ends with the launcher
             self.assertFalse(re.search(r"/Scripts/AutoLaunch/claude_panel\.py$", lines[2]), lines[2])

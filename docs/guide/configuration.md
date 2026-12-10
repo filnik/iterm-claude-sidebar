@@ -67,5 +67,5 @@ across restarts, and stopped after 30 minutes; its output goes to `~/.cache/clau
 the panel says **Updated to …** once. **Close** hides an update line for that version.
 
 **Update now**, and **Try again** after a failure, install the latest release at once, whatever the mode and the
-6 hours between attempts: with Homebrew as above, with a clone `git pull --ff-only`, after which the panel loads
-the new code by itself. Installed another way, the panel links the release instead.
+6 hours between attempts: with Homebrew as above, with a clone `git pull --ff-only`, after which the panel starts
+again. Installed another way, the panel links the release instead.

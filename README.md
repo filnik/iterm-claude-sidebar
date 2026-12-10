@@ -21,7 +21,7 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 - Running subagents and `codex exec` runs, each with its current step; red after 5 minutes without activity.
 - 💬 notifications written by your own hooks, and an optional stage label from a board tool.
 - Updates itself, if you agree when the panel asks: a look at GitHub's latest release every 6 hours, and with
-  Homebrew the upgrade and restart on its own.
+  Homebrew the upgrade and restart on its own. Otherwise an **Update now** button installs a new version.
 - Several Claude Code accounts; English, Italian, French or German.
 
 ## Requirements
@@ -63,9 +63,10 @@ every 6 hours; with Homebrew it runs `brew upgrade` and starts again on its own,
 clone, or with `updates = "notify"` in the config, it says that a version is available, with an **Update now**
 button that installs it. The config's `updates` key overrides the answer.
 
-By hand: `brew upgrade --cask iterm-claude-sidebar`, and the panel starts again with the new version. A panel older
-than 0.3.1 stops instead: start it from **Scripts > AutoLaunch > claude_panel.py**. With a clone, `git pull`, then restart the script: **Scripts > Manage > Console**, select
-`claude_panel.py`, **Restart**. Automatic updates start from 0.3.0: 0.2.0 and older need one update by hand.
+By hand: `brew upgrade --cask iterm-claude-sidebar`, and the panel starts again with the new version; one older
+than 0.3.1 stops instead, so start it from **Scripts > AutoLaunch > claude_panel.py**. With a clone, `git pull`,
+then restart the script: **Scripts > Manage > Console**, select `claude_panel.py`, **Restart**. Automatic updates
+start from 0.3.0: 0.2.0 and older need one update by hand.
 
 ## Configuration
 
@@ -78,7 +79,7 @@ optional; copy [`config.example.toml`](config.example.toml) to start. Changes ap
 - The server listens on `127.0.0.1` only, and every request needs a secret token that only iTerm2 gets.
 - No telemetry. The only network traffic is `gh pr view` to GitHub, the board URL if you set one, and, only if
   you agree to updates, a request every 6 hours for the latest release's version (`api.github.com`), plus `brew`
-  when it upgrades the panel.
+  when it upgrades the panel. **Update now** in a clone runs `git pull` from the clone's remote.
 - Locally it runs `claude`, `ps`, `lsof`, `git`, `gh`, `curl` and `defaults` (to read two iTerm2 settings at
   start), `brew` and `osascript` for an update, and reads Claude Code and Codex transcripts.
 - Details: [local server](docs/development.md#local-server). Vulnerabilities: [SECURITY.md](SECURITY.md).

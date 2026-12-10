@@ -35,7 +35,8 @@ symlink resolves to.
 
 ## Update
 
-The panel updates itself if you agreed when it asked, or if the config says `updates = "auto"`: see
+The panel updates itself if you agreed when it asked, or if the config says `updates = "auto"`. Otherwise, when
+it says that a version is available, **Update now** installs it, and the panel starts again: see
 [Updates](configuration.md#updates). Updating by hand:
 
 With Homebrew:
