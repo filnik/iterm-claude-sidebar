@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-10
+
 ### Fixed
 
 - After a `brew upgrade` made by hand, the panel starts again with the new version, instead of staying empty
@@ -58,7 +60,8 @@ All notable changes to this project are documented in this file. The format is b
 - User guide, FAQ and development notes under `docs/`; unit tests and a read-only CI workflow; Dependabot
   updates for the pinned GitHub Actions.
 
-[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/filnik/iterm-claude-sidebar/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.3.1
 [0.3.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.3.0
 [0.2.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.2.0
 [0.1.0]: https://github.com/filnik/iterm-claude-sidebar/releases/tag/v0.1.0
