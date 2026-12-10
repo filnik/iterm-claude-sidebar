@@ -19,6 +19,10 @@ port = 47321
 # and keeps the answer in ~/.config/claude-sidebar/updates.json. Applies at the next check.
 # updates = "auto"
 
+# Notifications: the panel has iTerm2 post a macOS notification when a Claude session starts waiting for you and when
+# a hook writes a new alert. false turns them off.
+notifications = true
+
 # Folder where your hooks write notifications: one <iTerm session id>.jsonl file per session.
 alerts_dir = "~/.cache/claude-sidebar/alerts"
 

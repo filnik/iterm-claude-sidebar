@@ -24,10 +24,25 @@ The folder, branch and pull request are those of the folder the session started 
 
 ## Notifications
 
-A 💬 button on the card, with a count when there is more than one, shows the notifications that your hooks wrote
-for that session ([how](integrations.md#notifications)). Click it to open them; **Mark read** hides them in the
-panel only. They go away by themselves when you type a prompt or a `!` command in that session, and do not
-appear while you are looking at that tab.
+The panel posts a macOS notification, through iTerm2, in two cases:
+
+- A Claude session starts waiting for you, for example for a permission. It reads "<card name> — waiting for
+  you". A session that is already waiting when the panel starts does not notify.
+- A hook writes a new alert for a session ([how](integrations.md#notifications)). The notification has the
+  card's name and the alert's text, cut to about 180 characters and without control characters.
+
+When a hook's alert and the change to waiting come within about 10 seconds of each other, as with a Claude Code
+`Notification` hook, you get one notification, the alert's, and the "waiting for you" one comes up to 5 seconds
+later when there is no alert.
+
+Each notifies once, for sessions in any iTerm2 window, also when the panel is not open. Not for the tab you are
+looking at. Clicking the notification brings that tab back. Set `notifications = false` in the
+[config](configuration.md#notifications) to turn them off. If none appears, see the [FAQ](../FAQ.md).
+
+The cards of the front window also show a 💬 button, with a count when there is more than one, for the alerts that
+your hooks wrote for that session. Click it to open them; **Mark read** hides them in the panel only. They go
+away by themselves when you type a prompt or a `!` command in that session, and do not appear while you are
+looking at that tab.
 
 ## Messages
 

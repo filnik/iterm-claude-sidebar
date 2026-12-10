@@ -19,7 +19,8 @@ One Python module, run by iTerm2's Python runtime, serves the panel on `127.0.0.
 - Title, folder, model, the tool running now and the time since the last activity.
 - Branch and pull request state from `gh`, and the TCP ports the session's processes listen on.
 - Running subagents and `codex exec` runs, each with its current step; red after 5 minutes without activity.
-- 💬 notifications written by your own hooks, and an optional stage label from a board tool.
+- macOS notifications when a session waits for you, in any iTerm2 window, with no hook needed; 💬 for alerts
+  written by your own hooks, and an optional stage label from a board tool.
 - Updates itself, if you agree when the panel asks: a look at GitHub's latest release every 6 hours, and with
   Homebrew the upgrade and restart on its own. Otherwise an **Update now** button installs a new version.
 - Several Claude Code accounts; English, Italian, French or German.

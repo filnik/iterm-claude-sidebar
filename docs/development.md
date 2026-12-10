@@ -111,6 +111,21 @@ only with brew or a clone; elsewhere it carries the release URL as `command`.
 started before the update line, which returns the cards alone. `/updates/` needs the same POST, header and Origin
 as `/activate`.
 
+## Notifications
+
+`main()` also starts `notify_loop()`, which every 5 seconds runs `notify_round()` with the code `live()` loaded.
+Unlike a snapshot, it looks at the sessions of every iTerm2 window, so it does not depend on the page or on how
+many pages poll. A round runs `claude agents --json` and `ps` as a snapshot does, reads each iTerm2 session's
+`tty`, and reads the alert files with `pending_alerts(..., remove=False)`, which leaves their deletion to the page.
+It does nothing, and forgets what it saw, while `notifications` is false or the config has an error.
+
+`due_notifications()` decides, without iTerm2: a Claude session whose status changes to `waiting` from another one,
+or an alert newer than the panel's start and than the last one notified for that iTerm2 session, gives one
+notification, unless that session is the focused one, which is marked as handled. A change to `waiting` is held for one round, and dropped when an alert was notified for that iTerm2 session from 10 seconds before the change until then: one event often gives both, and the alert says more. A session first seen waiting is
+not news. A session missing from the listing (a failed `claude agents --json`) keeps its last status for a minute. Alerts are tracked as (`at`, text) pairs per iTerm2 session, kept while the alert file and the session exist. The state (`_notified`) survives live reloads, not restarts. `post_notification()` injects OSC 9 into the
+session with `async_inject`, with the text from `notification_text()`, which replaces C0, DEL and C1 controls with
+spaces and cuts it to 180 characters; a failure is printed to the Console and skipped.
+
 ## Live reload
 
 Every request to the server calls `live()`. It compares the modification times of `claude_sidebar.py` and the

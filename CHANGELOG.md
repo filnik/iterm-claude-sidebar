@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- The panel posts a macOS notification, through iTerm2, when a Claude session starts waiting for you and when a
+  hook writes a new alert, for sessions in any iTerm2 window and with no hook needed for the first. Not for the tab
+  you are looking at, and not for what was already there when the panel started. `notifications = false` in the
+  config turns it off.
+
 ### Fixed
 
 - **Update now** in a clone starts the panel again after `git pull`, as with Homebrew, so changes to `main()`,

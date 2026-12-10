@@ -33,6 +33,14 @@ DEFAULT_PORT = 47321
 # iTerm scripts do not get the login shell's PATH
 SEARCH_DIRS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
 ACTIVATE_HEADER = "x-claude-sidebar"
+NOTIFY_POLL = 5
+NOTIFY_MAX = 180
+NOTIFY_MERGE = 10
+NOTIFY_NAME = 60
+# seconds a session missing from the listing keeps its last status, so that one failed listing forgets nothing
+NOTIFY_FORGET = 60
+# C0 and C1 controls and DEL: nothing that would act as an escape sequence in the terminal
+CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f]")
 # "" asks in the panel; see Updates below
 UPDATE_MODES = ("", "auto", "notify", "off")
 TOOL_ID = "io.github.filnik.claude-sidebar"
@@ -60,6 +68,8 @@ STRINGS = {
         "update_failed": "Could not update to {version}. Details: {log}",
         "update_done": "Updated to {version}.",
         "update_config": "In the config, updates must be \"auto\", \"notify\" or \"off\": updates stay off until it is fixed.",
+        "notify_waiting": "waiting for you",
+        "notifications_config": "In the config, notifications must be true or false: notifications stay off until it is fixed.",
     },
     "it": {
         "thinking": "ragiona", "command": "comando: {cmd}", "finished": "finito",
@@ -77,6 +87,8 @@ STRINGS = {
         "update_failed": "Aggiornamento alla {version} non riuscito. Dettagli: {log}",
         "update_done": "Aggiornato alla {version}.",
         "update_config": "Nel config, updates deve essere \"auto\", \"notify\" o \"off\": gli aggiornamenti restano spenti finché non si corregge.",
+        "notify_waiting": "ti aspetta",
+        "notifications_config": "Nel config, notifications deve essere true o false: le notifiche restano spente finché non si corregge.",
     },
     "fr": {
         "thinking": "réfléchit", "command": "commande : {cmd}", "finished": "terminé",
@@ -94,6 +106,8 @@ STRINGS = {
         "update_failed": "Échec de la mise à jour vers {version}. Détails : {log}",
         "update_done": "Mis à jour vers {version}.",
         "update_config": "Dans la config, updates doit valoir \"auto\", \"notify\" ou \"off\" : les mises à jour restent coupées d'ici là.",
+        "notify_waiting": "vous attend",
+        "notifications_config": "Dans la config, notifications doit valoir true ou false : les notifications restent coupées d'ici là.",
     },
     "de": {
         "thinking": "denkt nach", "command": "Befehl: {cmd}", "finished": "fertig",
@@ -111,6 +125,8 @@ STRINGS = {
         "update_failed": "Aktualisierung auf {version} fehlgeschlagen. Details: {log}",
         "update_done": "Auf {version} aktualisiert.",
         "update_config": "In der Config muss updates \"auto\", \"notify\" oder \"off\" sein: Bis dahin bleiben Updates aus.",
+        "notify_waiting": "wartet auf dich",
+        "notifications_config": "In der Config muss notifications true oder false sein: Bis dahin bleiben Benachrichtigungen aus.",
     },
 }
 
@@ -142,6 +158,7 @@ def settings(raw):
     language = raw.get("language", "en")
     language = language if isinstance(language, str) and language in STRINGS else "en"
     updates = raw.get("updates", "")
+    notifications = raw.get("notifications", True)
     accounts = [(str(a.get("label") or os.path.basename(str(a["config_dir"]).rstrip("/"))),
                  os.path.expanduser(str(a["config_dir"]))) for a in raw.get("accounts", [])]
     return {
@@ -156,6 +173,9 @@ def settings(raw):
         # a wrong value turns updates off and says so in the panel, without hiding the sessions
         "updates": updates if updates in UPDATE_MODES else "off",
         "updates_invalid": updates not in UPDATE_MODES,
+        # same for notifications: a value that is not true or false turns them off and says so
+        "notifications": notifications is True,
+        "notifications_invalid": not isinstance(notifications, bool),
         "error": "",
     }
 
@@ -324,10 +344,14 @@ def is_time(value):
     return isinstance(value, int) or isinstance(value, float) and math.isfinite(value)
 
 
-def pending_alerts(iterm_id, since):
-    """The alerts a hook wrote for this iTerm session after `since`; the file goes once none is left, unless a hook
-    appended to it after it was read."""
-    path = os.path.join(CONFIG["alerts_dir"], iterm_id + ".jsonl")
+def alerts_path(iterm_id):
+    return os.path.join(CONFIG["alerts_dir"], iterm_id + ".jsonl")
+
+
+def pending_alerts(iterm_id, since, remove=True):
+    """The alerts a hook wrote for this iTerm session after `since`; with `remove`, the file goes once none is left,
+    unless a hook appended to it after it was read."""
+    path = alerts_path(iterm_id)
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -336,7 +360,7 @@ def pending_alerts(iterm_id, since):
         return []
     alerts = [a for a in parse(data.decode("utf-8", "replace").splitlines())
               if isinstance(a, dict) and is_time(a.get("at")) and a["at"] > since]
-    if not alerts:
+    if not alerts and remove:
         try:
             stat = os.stat(path)
             if (stat.st_ino, stat.st_size) == (inode, len(data)):
@@ -762,6 +786,136 @@ async def collect(app):
     return sorted(rows, key=lambda r: r["started"], reverse=True)
 
 
+# Notifications. A loop looks at every iTerm window, not only the front one the page lists, and has iTerm2 post a
+# notification for a session that starts waiting for you and for each new alert a hook wrote. State kept across reloads.
+_notified = globals().setdefault("_notified", {"status": {}, "started": time.time()})
+
+
+def due_notifications(state, sessions, alerts, focused, now):
+    """[(iTerm session id, reason)] to notify at time `now`, for `sessions` [(Claude session id, iTerm session id,
+    status)] and `alerts` {iTerm session id: hook alerts}. `state` remembers each session's last status (kept
+    NOTIFY_FORGET seconds after it leaves the listing) and the alerts already handled per iTerm session; a session
+    first seen already waiting, or an alert not newer than the panel's start, is not news, and the focused session
+    is marked as handled without a notification. A change to waiting is held for one round: an alert notified for
+    that iTerm session from NOTIFY_MERGE seconds before the change until then replaces it, since one event often
+    gives both and the alert's text says more."""
+    status, last_seen = state["status"], state.setdefault("last_seen", {})
+    pending, alert_at = state.setdefault("pending", {}), state.setdefault("alert_at", {})
+    handled = state.setdefault("handled", {})
+    due, current = [], {}
+    for session_id, iterm_id, now_status in sessions:
+        current[session_id] = now_status
+        if now_status == "waiting" and status.get(session_id, "waiting") != "waiting" and iterm_id != focused:
+            pending[session_id] = (iterm_id, now)
+        status[session_id] = now_status
+        last_seen[session_id] = now
+    for session_id in [k for k in status if k not in current and now - last_seen.setdefault(k, now) > NOTIFY_FORGET]:
+        del status[session_id]
+        del last_seen[session_id]
+        pending.pop(session_id, None)
+    for iterm_id, found in alerts.items():
+        done = handled.setdefault(iterm_id, set())
+        for alert in sorted((a for a in found if a["at"] > state["started"]), key=lambda a: a["at"]):
+            key = (alert["at"], str(alert.get("text") or ""))
+            if key in done:
+                continue
+            done.add(key)
+            if key[1].strip() and iterm_id != focused:
+                due.append((iterm_id, key[1]))
+                alert_at[iterm_id] = now
+    for session_id, (iterm_id, since) in list(pending.items()):
+        if session_id not in current:
+            continue  # missing from the listing for now
+        if current[session_id] != "waiting" or iterm_id == focused:
+            del pending[session_id]  # answered, or looked at before the round that would post it
+        elif since < now:
+            del pending[session_id]
+            if alert_at.get(iterm_id, -NOTIFY_MERGE - 1) < since - NOTIFY_MERGE:
+                due.append((iterm_id, T["notify_waiting"]))
+    return due
+
+
+def cap(text, limit):
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def notification_text(name, reason):
+    """"<name> — <reason>" for OSC 9, without controls (the text comes from files any hook writes). The name is cut
+    to NOTIFY_NAME characters on its own, so that a long one never pushes the reason out, then the whole to
+    NOTIFY_MAX."""
+    def clean(text):
+        return " ".join(CONTROLS.sub(" ", text).split())
+    return cap(f"{cap(clean(name), NOTIFY_NAME)} — {clean(reason)}", NOTIFY_MAX)
+
+
+async def iterm_ttys(app):
+    """iTerm session id -> tty name, for the sessions of every window."""
+    sessions = [s for window in app.terminal_windows for tab in window.tabs for s in tab.sessions]
+    ttys = await asyncio.gather(*(s.async_get_variable("tty") for s in sessions))
+    return {s.session_id: os.path.basename(tty) for s, tty in zip(sessions, ttys) if tty}
+
+
+async def post_notification(app, iterm_id, owner, reason):
+    """Injects OSC 9 into the iTerm session, so that iTerm2 posts the notification and a click brings the tab back.
+    The name is the card's: session name, else first prompt, else folder."""
+    session = app.get_session_by_id(iterm_id)
+    if not session:
+        return
+    name, profile = await asyncio.gather(*(session.async_get_variable(v) for v in ("autoName", "profileName")))
+    folder = title = ""
+    if owner:
+        claude_session, config_dir = owner
+        folder = os.path.basename(work_dir(claude_session).rstrip("/")) or "~"
+        path = transcript_path(config_dir, claude_session["sessionId"])
+        title = (read_head(path, first_prompt) if path else "") or claude_session.get("name", "")
+    label = session_name(name, profile, folder) or title or folder or profile or "Claude"
+    await session.async_inject(b"\x1b]9;" + notification_text(label, reason).encode("utf-8", "replace") + b"\x07")
+
+
+async def notify_round(app):
+    """One look at all windows; posts what due_notifications says. Does nothing while notifications are off."""
+    if CONFIG["error"] or not CONFIG["notifications"]:
+        # what happens while off is not news later
+        _notified.clear()
+        _notified.update(status={}, started=time.time())
+        return
+    per_account, table, ttys = await asyncio.gather(
+        asyncio.gather(*(list_sessions(d) for _, d in CONFIG["accounts"])), processes(), iterm_ttys(app))
+    by_tty = {tty: iterm_id for iterm_id, tty in ttys.items()}
+    sessions, owners = [], {}
+    for (_, config_dir), listed in zip(CONFIG["accounts"], per_account):
+        for session in listed:
+            iterm_id = by_tty.get(table.get(session.get("pid"), (0, ""))[1])
+            if iterm_id:
+                sessions.append((session["sessionId"], iterm_id, session.get("status")))
+                owners[iterm_id] = (session, config_dir)
+    alerts = {i: found for i in ttys if (found := pending_alerts(i, 0, remove=False))}
+    # a session's record stays while its alert file exists and the session does, even if it left the windows for a round
+    for key in ("handled", "alert_at"):
+        for iterm_id in [i for i in _notified.get(key, {})
+                         if not os.path.exists(alerts_path(i)) or not app.get_session_by_id(i)]:
+            del _notified[key][iterm_id]
+    for iterm_id, reason in due_notifications(_notified, sessions, alerts, focused_session(app), time.time()):
+        try:
+            await post_notification(app, iterm_id, owners.get(iterm_id), reason)
+        except Exception as error:  # a notification must never stop the others or the loop
+            print(f"Notification failed: {error!r}")
+
+
+async def notify_loop(app):
+    """Runs notify_round for as long as the script runs, each round with the code live() loaded."""
+    last = ""
+    while True:
+        try:
+            await live().notify_round(app)
+            last = ""
+        except Exception as error:
+            if repr(error) != last:  # once per distinct error, not every round
+                print(f"Notification check failed: {error!r}")
+            last = repr(error)
+        await asyncio.sleep(NOTIFY_POLL)
+
+
 PAGE_TEMPLATE = r"""<!doctype html>
 <html lang="__LANG__"><head><meta charset="utf-8"><title>Claude</title>
 <style>
@@ -853,7 +1007,7 @@ function showUpdate(u) {
         <button data-answer="auto">${esc(T.update_yes)}</button></div>`;
     } else {
       const text = {available: T.update_available, installing: T.update_installing, failed: T.update_failed,
-                    done: T.update_done, config: T.update_config}[u.kind] || "";
+                    done: T.update_done, config: T.update_config, notifications_config: T.notifications_config}[u.kind] || "";
       html = esc(text.replace("{version}", () => u.version).replace("{log}", () => u.log || ""));
       if (u.command) html += ` ${esc(T.update_command)}<code>${esc(u.command)}</code>`;
       if (answerError && u.install) html += `<div class="small">${esc(answerError)}</div>`;
@@ -1394,6 +1548,8 @@ def update_banner():
                 "command": f"https://github.com/{REPO}/releases/latest"}
     if _updates["notice"]:
         return {"kind": "done", "version": _updates["notice"]}
+    if CONFIG["notifications_invalid"]:
+        return {"kind": "notifications_config"}
     return None
 
 
@@ -1480,9 +1636,10 @@ async def main(connection):
     await iterm2.tool.async_register_web_view_tool(
         connection, "Claude", TOOL_ID, False, f"http://127.0.0.1:{CONFIG['port']}/{token}/")
     # main() must return: iterm2.run_forever ends the script when iTerm2 quits only after main() returned
-    task = asyncio.ensure_future(update_loop())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    for coroutine in (update_loop(), notify_loop(app)):
+        task = asyncio.ensure_future(coroutine)
+        _background.add(task)
+        task.add_done_callback(_background.discard)
     if first_start:
         await open_toolbelt(connection, hide_profiles=tools_never_picked)
 

@@ -19,6 +19,7 @@ the panel shows `Panel error:` with the file and the problem instead of the sess
 | `alerts_dir` | `~/.cache/claude-sidebar/alerts` | Where hooks write [notifications](integrations.md#notifications) |
 | `statusline_dir` | `~/.cache/claude-sidebar/statusline` | Where a status-line script writes [session repositories](integrations.md#repository-of-a-session) |
 | `updates` | asked in the panel | `"auto"`, `"notify"` or `"off"`, see [Updates](#updates) |
+| `notifications` | `true` | `false` turns off the [notifications](#notifications) the panel posts |
 | `[[accounts]]` | one account in `~/.claude` | See [Accounts](#accounts) |
 | `[board]` | off | See [Board](integrations.md#board) |
 
@@ -45,6 +46,13 @@ config_dir = "~/.claude-work"
 
 `language` sets the panel's words and time units: `en` (English), `it` (Italian), `fr` (French) or `de`
 (German). Any other value falls back to `en`.
+
+## Notifications
+
+The panel posts a macOS notification, through iTerm2, when a Claude session starts waiting for you and when a hook
+writes a new alert ([details](panel.md#notifications)). `notifications = false` turns both off. Any value that is
+not `true` or `false` counts as `false`, and the panel says so until you fix it. While the config file has an
+error, no notifications are posted.
 
 ## Updates
 

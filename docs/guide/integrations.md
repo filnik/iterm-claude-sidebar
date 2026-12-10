@@ -1,7 +1,7 @@
 # Integrations
 
 The panel reads three optional sources that other tools write. Each is a plain file or a JSON endpoint, so any
-hook or script can feed it.
+hook or script can feed it. A hook is needed only for the alerts you add yourself.
 
 ## Notifications
 
@@ -13,7 +13,10 @@ A hook appends one JSON object per line to `<alerts_dir>/<iTerm2 session id>.jso
 
 - `at`: Unix time in seconds; `text`: the message. Lines without a valid `at` are skipped.
 - The iTerm2 session id is the part of `$ITERM_SESSION_ID` after the colon.
-- A notification shows as 💬 on the session's card until you type a prompt or a `!` command in that session, or
+- A new alert also posts a macOS notification at once, with the card's name and the `text`, unless you are looking
+  at that tab ([how](panel.md#notifications)); alerts older than the panel's start are not notified. Turn this off
+  with `notifications = false`. No hook is needed for the notification about a session that waits for you.
+- An alert shows as 💬 on the session's card until you type a prompt or a `!` command in that session, or
   while you are looking at that tab. When none is left, the panel deletes the file, unless a hook appended to it
   meanwhile.
 

@@ -98,6 +98,18 @@ panel.
 
 **Solution:** type in the session, or press **Mark read**.
 
+### No macOS notification appears
+
+The panel has iTerm2 post the notification, by sending it an escape sequence in the session's terminal. iTerm2
+only posts it if the session's profile allows alerts from escape sequences, and macOS only shows it if iTerm2 may
+send notifications. The notification is also skipped for the tab you are looking at, for a session that was
+already waiting when the panel started, and when the config has `notifications = false`.
+
+**Solution:** in **Settings > Profiles > Terminal > Notifications** (for the profile the session uses), tick
+**Notification Center alerts**, then press **Filter Alerts** and tick **Send escape sequence-generated alerts**.
+In macOS **System Settings > Notifications > iTerm2**, allow notifications. If it still fails, read the output of
+`claude_panel.py` in **Scripts > Manage > Console**.
+
 ### A worker is red
 
 The subagent or Codex run has written nothing for 5 minutes: it may be stuck, or waiting on a long command.

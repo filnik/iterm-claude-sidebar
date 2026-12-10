@@ -22,8 +22,8 @@ os.environ["CLAUDE_SIDEBAR_CONFIG"] = os.path.join(tempfile.gettempdir(), f"clau
 
 import claude_sidebar  # noqa: E402
 from claude_sidebar import (STRINGS, T, board_sessions, board_state, check_request, claude_step, codex_step,  # noqa: E402
-                            codex_task, describe_tool, find_rollouts, first_prompt, focused_session, is_board, is_codex,
-                            last_prompt, listening_ports, load_config, page, pending_alerts, port_owners, pr_label,
+                            codex_task, describe_tool, due_notifications, find_rollouts, first_prompt, focused_session, is_board, is_codex,
+                            last_prompt, listening_ports, load_config, notification_text, page, pending_alerts, port_owners, pr_label,
                             processes, prompted_at, prune_caches, read_head, read_request, read_tail, session_name,
                             strip_token, subagents)
 
@@ -107,10 +107,14 @@ def start(settings, checked, broken=None, disabled=None, wait=60, after=None):
     async def update_loop():  # runs until the script stops, as the real one
         log["update_loop"] = True
         await asyncio.Event().wait()
+
+    async def notify_loop(app):
+        await asyncio.Event().wait()
     out = io.StringIO()
     with mock.patch.dict(sys.modules, iterm2=module), mock.patch.object(claude_sidebar, "serve", serve), \
             mock.patch.object(claude_sidebar, "iterm_setting", setting), \
             mock.patch.object(claude_sidebar, "update_loop", update_loop), \
+            mock.patch.object(claude_sidebar, "notify_loop", notify_loop), \
             mock.patch.multiple(claude_sidebar, WINDOW_WAIT=wait, WINDOW_POLL=0), contextlib.redirect_stdout(out):
         async def run():
             await claude_sidebar.main("connection")
@@ -287,9 +291,153 @@ stages = ["Plan", "Code"]
             self.assertEqual(load_config(write_config(folder, 'updates = "notify"\n'))["updates"], "notify")
             wrong = load_config(write_config(folder, 'updates = "weekly"\n'))
             self.assertEqual((wrong["error"], wrong["updates"], wrong["updates_invalid"]), ("", "off", True))
+            self.assertEqual((config["notifications"], config["notifications_invalid"]), (True, False))
+            self.assertFalse(load_config(write_config(folder, "notifications = false\n"))["notifications"])
+            wrong = load_config(write_config(folder, 'notifications = "yes"\n'))
+            self.assertEqual((wrong["error"], wrong["notifications"], wrong["notifications_invalid"]), ("", False, True))
             broken = load_config(write_config(folder, "language = \n"))
             self.assertTrue(broken["error"].startswith(os.path.join(folder, "config.toml")), broken["error"])
             self.assertEqual(broken["language"], "en")
+
+    def test_notifications_fire_once_on_waiting_and_on_newer_alerts_and_skip_the_focused_session(self):
+        state = {"status": {}, "started": 100}
+        reason = T["notify_waiting"]
+        clock = iter(range(1000, 2000, 5))
+
+        def step(sessions, alerts=None, focused=None):
+            return due_notifications(state, sessions, alerts or {}, focused, next(clock))
+        # first seen already waiting: not news
+        self.assertEqual(step([("C1", "S1", "waiting")]), [])
+        self.assertEqual(step([("C1", "S1", "busy")]), [])
+        # held for one round, then once
+        self.assertEqual(step([("C1", "S1", "waiting")]), [])
+        self.assertEqual(step([("C1", "S1", "waiting")]), [("S1", reason)])
+        self.assertEqual(step([("C1", "S1", "waiting")]), [])
+        # a session in the focused tab is marked as handled: it does not fire later either
+        step([("C2", "S2", "busy")], focused="S2")
+        self.assertEqual(step([("C2", "S2", "waiting")], focused="S2"), [])
+        self.assertEqual(step([("C2", "S2", "waiting")]), [])
+        # one that answers before the round that would post it does not notify
+        step([("C3", "S3", "busy")])
+        step([("C3", "S3", "waiting")])
+        self.assertEqual(step([("C3", "S3", "busy")]), [])
+        self.assertEqual(step([("C3", "S3", "busy")]), [])
+        # alerts: older than the start or than the last one notified are skipped
+        old, new = {"at": 90, "text": "old"}, {"at": 150, "text": "new"}
+        self.assertEqual(step([], {"S4": [old]}), [])
+        self.assertEqual(step([], {"S4": [old, new]}), [("S4", "new")])
+        self.assertEqual(step([], {"S4": [old, new]}), [])
+        self.assertEqual(step([], {"S4": [new, {"at": 151, "text": "next"}]}), [("S4", "next")])
+        self.assertEqual(step([], {"S5": [new]}, focused="S5"), [])
+        self.assertEqual(step([], {"S5": [new]}), [])
+        # a second alert with the same second, and a future or millisecond one, do not silence the session
+        self.assertEqual(step([], {"S6": [{"at": 500, "text": "A"}]}), [("S6", "A")])
+        self.assertEqual(step([], {"S6": [{"at": 500, "text": "A"}, {"at": 500, "text": "B"}]}), [("S6", "B")])
+        self.assertEqual(step([], {"S6": [{"at": 10 ** 12, "text": "ms"}, {"at": 501, "text": "C"}]}),
+                         [("S6", "C"), ("S6", "ms")])
+        self.assertEqual(step([], {"S6": [{"at": 502, "text": "D"}]}), [("S6", "D")])
+
+    def test_a_hook_alert_and_a_change_to_waiting_for_one_event_give_one_notification(self):
+        for name, alert_round in (("before", 0), ("same round", 1), ("next round", 2)):
+            state = {"status": {}, "started": 100}
+            clock = iter(range(1000, 2000, 5))
+            alert = {"at": 200 + alert_round, "text": "needs you"}
+            sent = []
+            for i, status in enumerate(("busy", "busy", "waiting", "waiting", "waiting")):
+                # the transition is seen in round 2; the alert comes in round 1, 2 or 3
+                found = {"S1": [alert]} if i == alert_round + 1 else {}
+                sent += due_notifications(state, [("C1", "S1", status)], found, None, next(clock))
+            self.assertEqual(sent, [("S1", "needs you")], name)
+        # an alert long before the change does not hide it
+        state = {"status": {}, "started": 100}
+        sent = []
+        for now, status, found in ((1000, "busy", {"S1": [{"at": 200, "text": "old news"}]}), (1030, "busy", {}),
+                                   (1035, "waiting", {}), (1040, "waiting", {})):
+            sent += due_notifications(state, [("C1", "S1", status)], found, None, now)
+        self.assertEqual(sent, [("S1", "old news"), ("S1", T["notify_waiting"])])
+        # a blank alert posts nothing, so it must not cancel the waiting notification
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, [("C1", "S1", status)], found, None, now) for now, status, found in (
+            (1000, "busy", {}), (1005, "waiting", {"S1": [{"at": 1004, "text": ""}]}), (1010, "waiting", {}),
+            (1015, "waiting", {}))]
+        self.assertEqual(got, [[], [], [("S1", T["notify_waiting"])], []])
+        # nor does an alert seen in the tab you were looking at, once you left it
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, [("C1", "S1", status)], found, focus, now) for now, status, found, focus in (
+            (1000, "busy", {}, None), (1005, "waiting", {"S1": [{"at": 1004, "text": "x"}]}, "S1"), (1010, "waiting", {}, None),
+            (1015, "waiting", {}, None))]
+        self.assertEqual(got, [[], [], [], []])
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, [("C1", "S1", status)], found, focus, now) for now, status, found, focus in (
+            (1000, "busy", {}, "S1"), (1005, "busy", {"S1": [{"at": 1004, "text": "x"}]}, "S1"), (1010, "waiting", {}, None),
+            (1015, "waiting", {}, None))]
+        self.assertEqual(got, [[], [], [], [("S1", T["notify_waiting"])]])
+        # one failed listing does not lose the change to waiting, but a session gone for a minute is forgotten
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, sessions, {}, None, now) for now, sessions in (
+            (1000, [("C1", "S1", "busy")]), (1005, []), (1010, [("C1", "S1", "waiting")]), (1015, [("C1", "S1", "waiting")]))]
+        self.assertEqual(got, [[], [], [], [("S1", T["notify_waiting"])]])
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, sessions, {}, None, now) for now, sessions in (
+            (1000, [("C1", "S1", "busy")]), (1005, [("C1", "S1", "waiting")]), (1010, []), (1015, [("C1", "S1", "waiting")]))]
+        self.assertEqual(got, [[], [], [], [("S1", T["notify_waiting"])]])
+        state = {"status": {}, "started": 100}
+        got = [due_notifications(state, sessions, {}, None, now) for now, sessions in (
+            (1000, [("C1", "S1", "busy")]), (1100, []), (1105, [("C1", "S1", "waiting")]), (1110, [("C1", "S1", "waiting")]))]
+        self.assertEqual(got, [[], [], [], []])
+
+    def test_notification_text_has_no_controls_and_is_capped(self):
+        text = notification_text("api\x1b]52;c;AAAA\x07", "a\x00b\x7fc\x9bd\x9d\ne")
+        self.assertEqual(text, "api ]52;c;AAAA — a b c d e")
+        self.assertIsNone(re.search("[\x00-\x1f\x7f-\x9f]", text))
+        long = notification_text("name", "x" * 500)
+        self.assertEqual((len(long), long[-1]), (claude_sidebar.NOTIFY_MAX, "…"))
+        # a long name never pushes the reason out
+        text = notification_text("p" * 184, T["notify_waiting"])
+        self.assertTrue(text.endswith(f"… — {T['notify_waiting']}"), text)
+        self.assertLessEqual(len(text), claude_sidebar.NOTIFY_MAX)
+
+    def test_a_session_that_leaves_the_windows_for_a_round_does_not_repost_its_old_alerts(self):
+        sent = []
+
+        class Session:
+            session_id = "S1"
+
+            async def async_get_variable(self, name):
+                return {"tty": "/dev/ttys001", "autoName": "tab", "profileName": "Default"}[name]
+
+            async def async_inject(self, data):
+                sent.append(data)
+        session, windows = Session(), []
+        app = SimpleNamespace(app_active=False, current_terminal_window=None, terminal_windows=windows,
+                              get_session_by_id=lambda i: session if i == "S1" else None)
+
+        async def listing(config_dir):
+            return []
+
+        async def table():
+            return {}
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.dict(claude_sidebar.CONFIG, alerts_dir=folder, notifications=True, error=""), \
+                mock.patch.object(claude_sidebar, "list_sessions", listing), mock.patch.object(claude_sidebar, "processes", table), \
+                mock.patch.dict(claude_sidebar._notified, clear=True):
+            claude_sidebar._notified.update(status={}, started=100)
+            with open(os.path.join(folder, "S1.jsonl"), "w") as f:
+                f.write(line({"at": 200, "text": "A"}) + "\n")
+
+            def round():
+                asyncio.run(claude_sidebar.notify_round(app))
+            windows[:] = [SimpleNamespace(tabs=[SimpleNamespace(sessions=[session])])]
+            round()
+            windows[:] = []
+            round()
+            windows[:] = [SimpleNamespace(tabs=[SimpleNamespace(sessions=[session])])]
+            round()
+            self.assertEqual(len(sent), 1)
+            # once its file is gone the record goes too
+            os.remove(os.path.join(folder, "S1.jsonl"))
+            round()
+            self.assertNotIn("S1", claude_sidebar._notified["handled"])
 
     def test_every_language_has_the_same_keys_and_placeholders(self):
         def fields(text):
@@ -607,6 +755,14 @@ stages = ["Plan", "Code"]
             with mock.patch.dict(claude_sidebar.CONFIG, updates="off", updates_invalid=True):
                 self.assertEqual(mode(), "off")
                 self.assertEqual(claude_sidebar.update_banner(), {"kind": "config"})
+            # a wrong notifications value says so only when there is nothing else to show: it never hides the question
+            with mock.patch.dict(claude_sidebar.CONFIG, notifications_invalid=True):
+                with mock.patch.object(claude_sidebar, "update_mode", lambda state: "ask"):
+                    self.assertEqual(claude_sidebar.update_banner(), {"kind": "ask"})
+                claude_sidebar._updates["notice"] = claude_sidebar.VERSION
+                self.assertEqual(claude_sidebar.update_banner()["kind"], "done")
+                claude_sidebar._updates["notice"] = ""
+                self.assertEqual(claude_sidebar.update_banner(), {"kind": "notifications_config"})
             open(os.path.join(folder, "file"), "w").close()
             with mock.patch.object(claude_sidebar, "UPDATES_PATH", os.path.join(folder, "file", "updates.json")):
                 status, text = claude_sidebar.update_answer("off")
