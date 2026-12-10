@@ -1075,7 +1075,7 @@ async def serve(app, token):
 # Updates. Once the user agreed in the panel, or the config's `updates` says so, the panel asks GitHub for its latest
 # release every 6 hours. With Homebrew, "auto" installs it with `brew upgrade` and has iTerm2 start the panel again;
 # otherwise, and with "notify", the panel shows the command to run.
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 REPO = "filnik/iterm-claude-sidebar"
 CASK = "iterm-claude-sidebar"
 UPDATE_EVERY = 6 * 3600
