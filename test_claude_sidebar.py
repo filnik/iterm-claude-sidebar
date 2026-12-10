@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import signal
 import string
 import subprocess
 import sys
@@ -13,8 +14,11 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-# the tests must not read the config of the machine they run on
-os.environ["CLAUDE_SIDEBAR_CONFIG"] = os.devnull
+# the tests must not read the config of the machine they run on. A file that does not exist gives the defaults and
+# never changes; /dev/null changes whenever something writes to it, and live() would then reload the module and drop
+# what a test patched
+os.environ["CLAUDE_SIDEBAR_CONFIG"] = os.path.join(tempfile.gettempdir(), f"claude-sidebar-tests-{os.getpid()}",
+                                                   "config.toml")
 
 import claude_sidebar  # noqa: E402
 from claude_sidebar import (STRINGS, T, board_sessions, board_state, check_request, claude_step, codex_step,  # noqa: E402
@@ -88,9 +92,10 @@ def fake_iterm2(checked, broken=None, disabled=None):
                            tool=SimpleNamespace(async_register_web_view_tool=register)), log
 
 
-def start(settings, checked, broken=None, disabled=None, wait=60):
+def start(settings, checked, broken=None, disabled=None, wait=60, after=None):
     """Runs main() against a fake iTerm2 whose settings come from `settings` (key -> `defaults read` text, None when
-    it cannot be read); returns the log and what the script printed."""
+    it cannot be read), then the coroutine function `after` in the same loop; returns the log and what the script
+    printed."""
     module, log = fake_iterm2(checked, broken, disabled)
 
     async def serve(app, token):
@@ -107,7 +112,11 @@ def start(settings, checked, broken=None, disabled=None, wait=60):
             mock.patch.object(claude_sidebar, "iterm_setting", setting), \
             mock.patch.object(claude_sidebar, "update_loop", update_loop), \
             mock.patch.multiple(claude_sidebar, WINDOW_WAIT=wait, WINDOW_POLL=0), contextlib.redirect_stdout(out):
-        asyncio.run(claude_sidebar.main("connection"))
+        async def run():
+            await claude_sidebar.main("connection")
+            if after:
+                await after()
+        asyncio.run(run())
     return log, out.getvalue()
 
 
@@ -116,7 +125,8 @@ def update_sandbox(folder, **config):
     stack = contextlib.ExitStack()
     stack.enter_context(mock.patch.multiple(claude_sidebar, UPDATES_PATH=os.path.join(folder, "updates.json"),
                                             UPDATE_LOG=os.path.join(folder, "update.log")))
-    stack.enter_context(mock.patch.dict(claude_sidebar._updates, due=0, latest="", installing="", failed="", notice=""))
+    stack.enter_context(mock.patch.dict(claude_sidebar._updates, due=0, latest="", installing="", failed="", notice="",
+                                        restarting=False))
     stack.enter_context(mock.patch.dict(claude_sidebar.CONFIG, updates=config.get("updates", ""), updates_invalid=False,
                                         error=""))
     return stack
@@ -760,6 +770,63 @@ stages = ["Plan", "Code"]
                 finally:
                     if alive(panel):
                         os.kill(panel, 15)
+
+    def test_restarter_stops_the_panel_and_has_iterm2_start_it_once_it_is_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            osa, log = os.path.join(folder, "osascript"), os.path.join(folder, "osa.log")
+            with open(osa, "w") as f:
+                f.write('#!/bin/sh\nkill -0 "$PANEL" 2>/dev/null && echo "panel alive" >> "$OSA"\necho "$@" >> "$OSA"\n')
+            os.chmod(osa, 0o755)
+            # a panel that takes half a second to stop, and that nobody waits for: the relaunch waits until it is gone
+            panel = int(subprocess.run(
+                ["/bin/sh", "-c", "(trap 'sleep 0.5; exit 0' TERM; while :; do sleep 0.1; done) >/dev/null 2>&1 & echo $!"],
+                capture_output=True, text=True).stdout)
+            try:
+                result = subprocess.run(["/bin/sh", "-c", claude_sidebar.RESTARTER, "sh", str(panel), osa], timeout=20,
+                                        env=dict(os.environ, PANEL=str(panel), OSA=log,
+                                                 CLAUDE_SIDEBAR_SCRIPT="AutoLaunch/claude_panel.py"))
+                self.assertEqual(result.returncode, 0)
+                with open(log) as f:
+                    self.assertEqual(f.read().splitlines()[-1].split()[-1], "AutoLaunch/claude_panel.py")
+                with open(log) as f:
+                    self.assertNotIn("panel alive", f.read())
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(panel, 9)
+
+    def test_restart_after_upgrade_runs_the_restarter_detached_but_not_during_an_update(self):
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder), \
+                mock.patch.multiple(claude_sidebar, OSASCRIPT="osa",
+                                    RESTARTER='echo "$1|$2|$CLAUDE_SIDEBAR_SCRIPT"; ps -o command= -p $$'), \
+                mock.patch.object(claude_sidebar.sys, "argv", ["/x/Scripts/AutoLaunch/claude_panel.py"]):
+            claude_sidebar._updates["installing"] = "9.0.0"
+            claude_sidebar.restart_after_upgrade(pid=123)
+            self.assertFalse(os.path.exists(claude_sidebar.UPDATE_LOG))
+            claude_sidebar._updates["installing"] = ""
+            before = set(claude_sidebar._background)
+            claude_sidebar.restart_after_upgrade(pid=123)
+            claude_sidebar.restart_after_upgrade(pid=123)  # a second signal: the restart is under way
+            (proc,) = set(claude_sidebar._background) - before
+            claude_sidebar._background.discard(proc)
+            proc.wait(10)
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                lines = f.read().splitlines()
+            self.assertEqual(lines[:2], ["brew linked a new version: starting the panel again",
+                                         "123|osa|AutoLaunch/claude_panel.py"])
+            # the cask's postflight signals every process whose command line ends with the launcher
+            self.assertFalse(re.search(r"/Scripts/AutoLaunch/claude_panel\.py$", lines[2]), lines[2])
+
+    def test_main_restarts_the_panel_on_sigusr1(self):
+        called = []
+
+        async def signal_self():
+            os.kill(os.getpid(), signal.SIGUSR1)
+            await asyncio.sleep(0.2)
+        # no reload, which would bring back the real restart: it stops the process it runs in
+        with mock.patch.object(claude_sidebar, "restart_after_upgrade", lambda: called.append(True)), \
+                mock.patch.object(claude_sidebar, "live", lambda: claude_sidebar):
+            start({"NoSyncDynamicTools": None}, {}, after=signal_self)
+        self.assertEqual(called, [True])
 
     def test_api_body_has_the_cards_and_the_update_line(self):
         async def cards(app):

@@ -63,8 +63,8 @@ every 6 hours; with Homebrew it runs `brew upgrade` and starts again on its own,
 clone, or with `updates = "notify"` in the config, it shows the command to run instead. The config's `updates`
 key overrides the answer.
 
-By hand: `brew upgrade --cask iterm-claude-sidebar` stops the panel; start it again from **Scripts > AutoLaunch >
-claude_panel.py**. With a clone, `git pull`, then restart the script: **Scripts > Manage > Console**, select
+By hand: `brew upgrade --cask iterm-claude-sidebar`, and the panel starts again with the new version. A panel older
+than 0.3.1 stops instead: start it from **Scripts > AutoLaunch > claude_panel.py**. With a clone, `git pull`, then restart the script: **Scripts > Manage > Console**, select
 `claude_panel.py`, **Restart**. Automatic updates start from 0.3.0: 0.2.0 and older need one update by hand.
 
 ## Configuration
@@ -94,7 +94,8 @@ terminal. **Solution:** check that `claude agents --json` lists them, or set `cl
 **No pull request on the card.** `gh` is missing or not logged in. **Solution:** run `gh auth login`, or set
 `gh` in the config.
 
-**The panel says "Panel not reachable".** The script is not running or the port is taken. **Solution:** see
+**The Claude panel is empty, or says "Panel not reachable".** The script is not running, or another program holds
+the port. **Solution:** start it from **Scripts > AutoLaunch > claude_panel.py**; if it stops again, see
 **Scripts > Manage > Console**.
 
 **The panel says "Panel error: …".** The config file or the code failed; the message names the file, or the

@@ -81,12 +81,20 @@ the script when iTerm2 quits only once `main()` has returned. The loop runs a ro
    `~/.cache/claude-sidebar/update.log`, for at most 30 minutes. It runs `brew update` and
    `brew upgrade --cask iterm-claude-sidebar`. If the AutoLaunch link then points elsewhere (brew upgraded) or
    the panel is gone (the cask's postflight stopped it), it stops the panel if needed and asks iTerm2 with
-   AppleScript, `launch API script named "AutoLaunch/claude_panel.py"`, to start it again. The launcher's path
-   and name reach `UPDATER` in environment variables, never as arguments: the postflight's `pkill -f` stops
-   every process whose command line ends with the launcher.
+   AppleScript, `launch API script named "AutoLaunch/claude_panel.py"`, to start it again (`RELAUNCH`, which
+   first waits up to 5 seconds for the panel to free its port). The launcher's path and name reach `UPDATER` in
+   environment variables, never as arguments: the postflight's `pkill -f` signals every process whose command
+   line ends with the launcher.
 4. If the panel is still running when `UPDATER` ends, brew upgraded nothing: a non-zero exit or a timeout shows
    **Could not update to …**, and exit 0 (the tap does not have the release yet) leaves the release to the next
    attempt.
+
+An upgrade made by hand restarts the panel too. The cask's postflight sends `SIGUSR1` to every process whose
+command line ends with the launcher, after it linked the new version. The panel handles it with
+`restart_after_upgrade()`, which runs `RESTARTER` detached: the same `RELAUNCH`, so iTerm2 starts the version
+the link now points to. During the panel's own update it ignores the signal, and `UPDATER` restarts it. A panel
+older than 0.3.1 does not handle `SIGUSR1` and stops, as with the `SIGTERM` the postflight sent before. The page
+in the Toolbelt follows the new address by itself: iTerm2 loads the URL the new start registers.
 
 `/api` returns `{"rows": <the cards or an error>, "update": <the update line>}`; the page handles a server
 started before the update line, which returns the cards alone. `/updates/` needs the same POST, header and Origin

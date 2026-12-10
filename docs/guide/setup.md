@@ -44,8 +44,8 @@ With Homebrew:
 brew upgrade --cask iterm-claude-sidebar
 ```
 
-The upgrade stops the panel and links the new version; start it again from **Scripts > AutoLaunch >
-claude_panel.py**.
+The upgrade links the new version, and the panel starts again with it. A panel older than 0.3.1 stops instead:
+start it from **Scripts > AutoLaunch > claude_panel.py**.
 
 With a clone:
 

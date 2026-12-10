@@ -14,6 +14,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import tomllib
@@ -50,7 +51,7 @@ STRINGS = {
         "error_at": "{error} ({where}, line {line})", "default_account": "default",
         "loading": "Loading…", "agent": "Agent", "close": "Close", "mark_read": "Mark read",
         "no_sessions": "No Claude sessions in this window", "panel_error": "Panel error: {error}",
-        "unreachable": "Panel not reachable",
+        "unreachable": "Panel not reachable. Start it from Scripts › AutoLaunch › claude_panel.py.",
         "pr_open": "open", "pr_merged": "merged", "pr_closed": "closed", "pr_draft": "draft",
         "update_ask": "Update this panel by itself? It asks GitHub for new versions every 6 hours.",
         "update_yes": "Update by itself", "update_no": "Never",
@@ -66,7 +67,7 @@ STRINGS = {
         "error_at": "{error} ({where}, riga {line})", "default_account": "predefinito",
         "loading": "Carico…", "agent": "Agente", "close": "Chiudi", "mark_read": "Letta",
         "no_sessions": "Nessuna sessione Claude in questa finestra", "panel_error": "Errore del pannello: {error}",
-        "unreachable": "Pannello non raggiungibile",
+        "unreachable": "Pannello non raggiungibile. Avvialo da Scripts › AutoLaunch › claude_panel.py.",
         "pr_open": "aperta", "pr_merged": "mergiata", "pr_closed": "chiusa", "pr_draft": "bozza",
         "update_ask": "Aggiornare il pannello da solo? Chiede a GitHub le nuove versioni ogni 6 ore.",
         "update_yes": "Aggiorna da solo", "update_no": "Mai",
@@ -82,7 +83,7 @@ STRINGS = {
         "error_at": "{error} ({where}, ligne {line})", "default_account": "par défaut",
         "loading": "Chargement…", "agent": "Agent", "close": "Fermer", "mark_read": "Lu",
         "no_sessions": "Aucune session Claude dans cette fenêtre", "panel_error": "Erreur du panneau : {error}",
-        "unreachable": "Panneau injoignable",
+        "unreachable": "Panneau injoignable. Lancez-le depuis Scripts › AutoLaunch › claude_panel.py.",
         "pr_open": "ouverte", "pr_merged": "fusionnée", "pr_closed": "fermée", "pr_draft": "brouillon",
         "update_ask": "Mettre à jour le panneau tout seul ? Il demande à GitHub les nouvelles versions toutes les 6 heures.",
         "update_yes": "Mettre à jour tout seul", "update_no": "Jamais",
@@ -98,7 +99,7 @@ STRINGS = {
         "error_at": "{error} ({where}, Zeile {line})", "default_account": "Standard",
         "loading": "Wird geladen…", "agent": "Agent", "close": "Schließen", "mark_read": "Gelesen",
         "no_sessions": "Keine Claude-Sitzungen in diesem Fenster", "panel_error": "Fehler im Panel: {error}",
-        "unreachable": "Panel nicht erreichbar",
+        "unreachable": "Panel nicht erreichbar. Starte es über Scripts › AutoLaunch › claude_panel.py.",
         "pr_open": "offen", "pr_merged": "gemergt", "pr_closed": "geschlossen", "pr_draft": "Entwurf",
         "update_ask": "Das Panel selbst aktualisieren? Es fragt GitHub alle 6 Stunden nach neuen Versionen.",
         "update_yes": "Selbst aktualisieren", "update_no": "Nie",
@@ -1080,22 +1081,33 @@ UPDATER_TIMEOUT = 1800
 OSASCRIPT = "/usr/bin/osascript"
 UPDATES_PATH = os.path.expanduser("~/.config/claude-sidebar/updates.json")
 UPDATE_LOG = os.path.expanduser("~/.cache/claude-sidebar/update.log")
-# Run detached by the panel with $1 brew, $2 the panel's pid and $3 osascript; the launcher iTerm2 started is in
-# CLAUDE_SIDEBAR_LINK and its name in iTerm2's Scripts folder in CLAUDE_SIDEBAR_SCRIPT. Not as arguments: the cask's
-# postflight stops every process whose command line ends with the launcher. After the upgrade, when the launcher's
-# link moved to the new version or the postflight stopped the panel, it stops what is left and has iTerm2 start it.
-UPDATER = r"""
+# Shell scripts the panel runs detached, so that they outlive it. The launcher iTerm2 started is in CLAUDE_SIDEBAR_LINK
+# and its name in iTerm2's Scripts folder in CLAUDE_SIDEBAR_SCRIPT, never in arguments: the cask's postflight
+# signals every process whose command line ends with the launcher. relaunch stops the panel ($1, its pid), waits
+# for it to free the port, at most 5 seconds, and has iTerm2 start it again with osascript ($2).
+RELAUNCH = r"""
+relaunch() {
+  kill "$1" 2>/dev/null
+  n=0
+  while kill -0 "$1" 2>/dev/null && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+  "$2" -e 'on run argv' -e 'tell application "iTerm2" to launch API script named (item 1 of argv)' -e 'end run' \
+    "$CLAUDE_SIDEBAR_SCRIPT"
+}
+"""
+# $1 brew, $2 the panel's pid, $3 osascript. After the upgrade, when the launcher's link moved to the new version or
+# the postflight stopped the panel, it stops what is left and has iTerm2 start the panel.
+UPDATER = RELAUNCH + r"""
 before=$(readlink "$CLAUDE_SIDEBAR_LINK" 2>/dev/null)
 "$1" update --quiet || echo "brew update failed: upgrading with the taps as they are"
 HOMEBREW_NO_AUTO_UPDATE=1 "$1" upgrade --cask iterm-claude-sidebar
 status=$?
 if [ "$(readlink "$CLAUDE_SIDEBAR_LINK" 2>/dev/null)" != "$before" ] || ! kill -0 "$2" 2>/dev/null; then
-  kill "$2" 2>/dev/null && sleep 1
-  "$3" -e 'on run argv' -e 'tell application "iTerm2" to launch API script named (item 1 of argv)' -e 'end run' \
-    "$CLAUDE_SIDEBAR_SCRIPT" || status=1
+  relaunch "$2" "$3" || status=1
 fi
 exit $status
 """
+# $1 the panel's pid, $2 osascript: after an upgrade made by hand, starts the version brew just linked.
+RESTARTER = RELAUNCH + 'relaunch "$1" "$2"\n'
 # kept across reloads: when the next check is due, the latest release seen, the update under way or failed, and
 # the update loop's task, which must stay referenced to keep running
 _updates = globals().setdefault("_updates", {"due": 0, "latest": "", "installing": "", "failed": "", "notice": ""})
@@ -1278,6 +1290,27 @@ async def update_tick(now):
         await install_update(latest)
 
 
+def restart_after_upgrade(pid=None):
+    """SIGUSR1, which the cask's postflight sends once brew linked a new version: runs RESTARTER, which stops this
+    panel and has iTerm2 start the new one. Ignored while the panel's own update runs, as UPDATER starts it then,
+    and once a restart is under way. The signal stops versions before 0.3.1, which do not handle it."""
+    if _updates["installing"] or _updates.get("restarting"):
+        return
+    _updates["restarting"] = True
+    try:
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(UPDATE_LOG, "a") as log:
+            log.write("brew linked a new version: starting the panel again\n")
+            log.flush()
+            _background.add(subprocess.Popen(
+                ["/bin/sh", "-c", RESTARTER, "sh", str(pid or os.getpid()), OSASCRIPT],
+                env=dict(os.environ, CLAUDE_SIDEBAR_SCRIPT=launcher()[1]),
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True))
+    except OSError as error:
+        _updates["restarting"] = False
+        print(f"Could not start the panel again: {error!r}")
+
+
 def update_banner():
     """What the panel's update line shows, or None. With updates off, only the notice of an update already made."""
     if _updates["installing"]:
@@ -1368,6 +1401,8 @@ async def open_toolbelt(connection, hide_profiles):
 
 async def main(connection):
     import iterm2
+    # first, as the signal stops a script that does not handle it
+    asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, lambda: live().restart_after_upgrade())
     app = await iterm2.async_get_app(connection)
     # a new secret at each start: only iTerm2, which gets the URL, can reach the server
     token = secrets.token_urlsafe()

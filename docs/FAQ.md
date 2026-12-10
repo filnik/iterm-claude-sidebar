@@ -28,12 +28,15 @@ The panel matches sessions to the front window's tabs by terminal, using the lis
 `claude`, set `claude` in the [config](guide/configuration.md#keys). For a second account, add it under
 [`[[accounts]]`](guide/configuration.md#accounts).
 
-### The panel says "Panel not reachable"
+### The Claude panel is empty, or says "Panel not reachable"
 
-The page cannot reach the script's server: the script is not running, or another program holds the port.
+The page cannot reach the script's server: the script is not running, or another program holds the port. The
+panel is empty when you open it while the script is not running, and says **Panel not reachable** when the script
+stopped while it was open.
 
-**Solution:** open **Scripts > Manage > Console** and read the output of `claude_panel.py`; restart it there. If
-the port is taken, set another `port` in the config and restart the script.
+**Solution:** start the script from **Scripts > AutoLaunch > claude_panel.py**. If it stops again, open
+**Scripts > Manage > Console** and read the output of `claude_panel.py`. If the port is taken, set another `port`
+in the config and restart the script.
 
 ### The panel shows `404 Not Found`
 
@@ -132,12 +135,13 @@ Yes. The config file lives in `~/.config/claude-sidebar/`, outside the clone and
 
 ### How do I update?
 
-`brew upgrade --cask iterm-claude-sidebar`, then start the panel from **Scripts > AutoLaunch > claude_panel.py**.
-With a clone, `git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
+`brew upgrade --cask iterm-claude-sidebar`: the panel starts again with the new version. With a clone, `git -C ~/iterm-claude-sidebar pull`, then restart the script. See [Update](guide/setup.md#update).
 
-### The panel says "Panel not reachable" after `brew upgrade`
+### The panel is empty after `brew upgrade`
 
-The upgrade stops the panel, and Homebrew cannot start it again.
+From 0.3.1 the running panel starts the new version itself once brew linked it, in a few seconds. A panel older
+than 0.3.1 only stops, and Homebrew cannot start it again. The panel also stays empty if macOS refused to let
+iTerm2 run the AppleScript that starts it.
 
 **Solution:** start it from **Scripts > AutoLaunch > claude_panel.py**.
 

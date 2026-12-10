@@ -6,6 +6,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- After a `brew upgrade` made by hand, the panel starts again with the new version, instead of staying empty
+  until you started it from the Scripts menu. The cask now sends the running panel `SIGUSR1`, and the panel has
+  iTerm2 start the new version; a panel older than 0.3.1 still stops. **Panel not reachable** now also says how
+  to start the panel.
+- The tests no longer reload the module halfway through: their config was `/dev/null`, whose modification time
+  changes whenever something writes to it.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
