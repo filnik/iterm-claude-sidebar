@@ -116,13 +116,14 @@ Changes apply on the next refresh, except `port`. An unknown `language` falls ba
 
 If you answered **Update by itself**, or the config says `updates = "auto"`, it asks GitHub for the latest release
 every 6 hours. With Homebrew it then runs `brew upgrade` in the background: the panel disappears for a few
-seconds, iTerm2 starts the new version, and the panel says **Updated to …**. With a clone it shows the `git pull`
-to run. See [Updates](guide/configuration.md#updates).
+seconds, iTerm2 starts the new version, and the panel says **Updated to …**. With a clone, or with
+`updates = "notify"`, it says that a version is available: **Update now** runs `brew upgrade`, or `git pull` in a
+clone, after which the panel loads the new code by itself. See [Updates](guide/configuration.md#updates).
 
 ### An update failed, or the panel did not come back after one
 
-The panel says **Could not update to …** when `brew` failed: the details are in
-`~/.cache/claude-sidebar/update.log`. If the panel says **Panel not reachable** after an update, iTerm2 did not
+The panel says **Could not update to …** when `brew` or `git pull` failed: the details are in
+`~/.cache/claude-sidebar/update.log`, and **Try again** runs the update once more. If the panel says **Panel not reachable** after an update, iTerm2 did not
 start it again, for example because macOS refused to let it run the AppleScript that does it.
 
 **Solution:** start the panel from **Scripts > AutoLaunch > claude_panel.py**, or update by hand with

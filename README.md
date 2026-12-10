@@ -60,8 +60,8 @@ More: [setup](docs/guide/setup.md).
 
 At its first start the panel asks whether to update itself. If you agree, it asks GitHub for the latest release
 every 6 hours; with Homebrew it runs `brew upgrade` and starts again on its own, and says **Updated to …**. With a
-clone, or with `updates = "notify"` in the config, it shows the command to run instead. The config's `updates`
-key overrides the answer.
+clone, or with `updates = "notify"` in the config, it says that a version is available, with an **Update now**
+button that installs it. The config's `updates` key overrides the answer.
 
 By hand: `brew upgrade --cask iterm-claude-sidebar`, and the panel starts again with the new version. A panel older
 than 0.3.1 stops instead: start it from **Scripts > AutoLaunch > claude_panel.py**. With a clone, `git pull`, then restart the script: **Scripts > Manage > Console**, select

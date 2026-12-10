@@ -6,6 +6,18 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Update now** on the line that says a version is available, and **Try again** on the one that says an update
+  failed: they install the release at once, with `brew upgrade` or, in a clone, `git pull`, instead of showing the
+  command to run.
+
+### Fixed
+
+- An automatic update no longer fails when `~/.cache/claude-sidebar` does not exist yet, as on a Mac where the
+  panel never wrote a log: it makes the folder. With 0.3.0 and 0.3.1 the first attempt fails, saying **Could not
+  update to …**, and the next one, 6 hours later, works.
+
 ## [0.3.1] - 2026-12-10
 
 ### Fixed

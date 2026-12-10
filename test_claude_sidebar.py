@@ -643,8 +643,7 @@ stages = ["Plan", "Code"]
             claude_sidebar._updates["due"] = 0
             asyncio.run(claude_sidebar.update_tick(2000))
             self.assertEqual((len(calls), installs), (2, ["9.0.0"]))
-            self.assertEqual(claude_sidebar.update_banner(),
-                             {"kind": "available", "version": "9.0.0", "command": "brew upgrade --cask iterm-claude-sidebar"})
+            self.assertEqual(claude_sidebar.update_banner(), {"kind": "available", "version": "9.0.0", "install": True})
             claude_sidebar._updates["due"] = 0
             asyncio.run(claude_sidebar.update_tick(2000 + claude_sidebar.UPDATE_EVERY))
             self.assertEqual(installs, ["9.0.0", "9.0.0"])
@@ -711,7 +710,8 @@ stages = ["Plan", "Code"]
             self.assertIsNone(postflight.search(command.rstrip()), command)
             self.assertEqual(claude_sidebar.update_banner(),
                              {"kind": "failed", "version": "9.0.0", "log": claude_sidebar.UPDATE_LOG.replace(
-                                 os.path.expanduser("~"), "~", 1)})
+                                 os.path.expanduser("~"), "~", 1),
+                              "install": claude_sidebar.install_kind() in ("brew", "git")})
             with mock.patch.object(claude_sidebar, "UPDATER", "exit 0"):
                 asyncio.run(claude_sidebar.install_update("9.0.0"))
             self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["installing"]), ("", ""))
@@ -770,6 +770,70 @@ stages = ["Plan", "Code"]
                 finally:
                     if alive(panel):
                         os.kill(panel, 15)
+
+    def test_update_now_installs_at_once_with_brew_or_git_and_only_a_newer_release(self):
+        runs = []
+
+        async def install(version):
+            runs.append(("brew", version))
+
+        async def pull(version):
+            runs.append(("git", version))
+
+        async def answer(kind, latest="9.0.0", installing=""):
+            with mock.patch.object(claude_sidebar, "install_kind", lambda: kind):
+                claude_sidebar._updates.update(latest=latest, installing=installing, failed="")
+                reply = claude_sidebar.update_answer("now")
+                await asyncio.sleep(0)  # the update runs after the reply
+                return reply
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="notify"), \
+                mock.patch.multiple(claude_sidebar, install_update=install, pull_update=pull):
+            self.assertEqual(asyncio.run(answer("brew")), ("200 OK", "ok"))
+            # past the 6 hours between attempts, and recorded so that the automatic one waits
+            self.assertEqual(claude_sidebar.read_updates()["attempt"]["version"], "9.0.0")
+            self.assertEqual(asyncio.run(answer("git")), ("200 OK", "ok"))
+            self.assertEqual(runs, [("brew", "9.0.0"), ("git", "9.0.0")])
+            self.assertEqual(asyncio.run(answer("brew", installing="9.0.0")), ("200 OK", "ok"))
+            self.assertEqual(asyncio.run(answer("")), ("400 Bad Request", "bad request"))
+            self.assertEqual(asyncio.run(answer("brew", latest=claude_sidebar.VERSION)), ("400 Bad Request", "bad request"))
+            self.assertEqual(len(runs), 2)
+            with mock.patch.object(claude_sidebar, "install_kind", lambda: ""):
+                claude_sidebar._updates.update(latest="9.0.0", installing="", failed="")
+                self.assertEqual(claude_sidebar.update_banner(), {
+                    "kind": "available", "version": "9.0.0",
+                    "command": "https://github.com/filnik/iterm-claude-sidebar/releases/latest"})
+
+    def test_pull_update_pulls_the_clone_and_reports_what_failed(self):
+        def git(*args, cwd=None):
+            subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                           env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder, updates="notify"):
+            origin, clone = os.path.join(folder, "origin"), os.path.join(folder, "clone")
+            git("init", "-q", "-b", "main", origin)
+            git("commit", "-q", "--allow-empty", "-m", "one", cwd=origin)
+            git("clone", "-q", origin, clone)
+            git("commit", "-q", "--allow-empty", "-m", "two", cwd=origin)
+            asyncio.run(claude_sidebar.pull_update("9.0.0", folder=clone))
+            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["notice"]), ("", "9.0.0"))
+            self.assertEqual(claude_sidebar.read_updates()["seen"], "9.0.0")
+            log = subprocess.run(["git", "-C", clone, "log", "-1", "--format=%s"], capture_output=True, text=True)
+            self.assertEqual(log.stdout.strip(), "two")
+            claude_sidebar._updates["notice"] = ""
+            asyncio.run(claude_sidebar.pull_update("9.1.0", folder=os.path.join(folder, "not-a-clone")))
+            self.assertEqual((claude_sidebar._updates["failed"], claude_sidebar._updates["notice"]), ("9.1.0", ""))
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                self.assertIn("not-a-clone", f.read())
+
+    def test_install_update_makes_the_log_folder_it_writes_to(self):
+        with tempfile.TemporaryDirectory() as folder, update_sandbox(folder), \
+                mock.patch.multiple(claude_sidebar, UPDATE_LOG=os.path.join(folder, "cache", "claude-sidebar", "update.log"),
+                                    UPDATER="echo upgraded"), \
+                mock.patch.object(claude_sidebar, "find_binary", lambda configured, name: "/bin/echo"):
+            asyncio.run(claude_sidebar.install_update("9.0.0"))
+            self.assertEqual(claude_sidebar._updates["failed"], "")
+            with open(claude_sidebar.UPDATE_LOG) as f:
+                self.assertEqual(f.read(), "upgraded\n")
 
     def test_restarter_stops_the_panel_and_has_iterm2_start_it_once_it_is_gone(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -11,7 +11,6 @@ import math
 import os
 import re
 import secrets
-import shlex
 import shutil
 import signal
 import subprocess
@@ -55,7 +54,8 @@ STRINGS = {
         "pr_open": "open", "pr_merged": "merged", "pr_closed": "closed", "pr_draft": "draft",
         "update_ask": "Update this panel by itself? It asks GitHub for new versions every 6 hours.",
         "update_yes": "Update by itself", "update_no": "Never",
-        "update_available": "Version {version} is available. To install it:",
+        "update_available": "Version {version} is available.", "update_command": "To install it:",
+        "update_now": "Update now", "update_retry": "Try again",
         "update_installing": "Updating to {version}: the panel restarts by itself.",
         "update_failed": "Could not update to {version}. Details: {log}",
         "update_done": "Updated to {version}.",
@@ -71,7 +71,8 @@ STRINGS = {
         "pr_open": "aperta", "pr_merged": "mergiata", "pr_closed": "chiusa", "pr_draft": "bozza",
         "update_ask": "Aggiornare il pannello da solo? Chiede a GitHub le nuove versioni ogni 6 ore.",
         "update_yes": "Aggiorna da solo", "update_no": "Mai",
-        "update_available": "È disponibile la versione {version}. Per installarla:",
+        "update_available": "È disponibile la versione {version}.", "update_command": "Per installarla:",
+        "update_now": "Aggiorna ora", "update_retry": "Riprova",
         "update_installing": "Aggiornamento alla {version}: il pannello si riavvia da solo.",
         "update_failed": "Aggiornamento alla {version} non riuscito. Dettagli: {log}",
         "update_done": "Aggiornato alla {version}.",
@@ -87,7 +88,8 @@ STRINGS = {
         "pr_open": "ouverte", "pr_merged": "fusionnée", "pr_closed": "fermée", "pr_draft": "brouillon",
         "update_ask": "Mettre à jour le panneau tout seul ? Il demande à GitHub les nouvelles versions toutes les 6 heures.",
         "update_yes": "Mettre à jour tout seul", "update_no": "Jamais",
-        "update_available": "La version {version} est disponible. Pour l'installer :",
+        "update_available": "La version {version} est disponible.", "update_command": "Pour l'installer :",
+        "update_now": "Mettre à jour", "update_retry": "Réessayer",
         "update_installing": "Mise à jour vers {version} : le panneau redémarre tout seul.",
         "update_failed": "Échec de la mise à jour vers {version}. Détails : {log}",
         "update_done": "Mis à jour vers {version}.",
@@ -103,7 +105,8 @@ STRINGS = {
         "pr_open": "offen", "pr_merged": "gemergt", "pr_closed": "geschlossen", "pr_draft": "Entwurf",
         "update_ask": "Das Panel selbst aktualisieren? Es fragt GitHub alle 6 Stunden nach neuen Versionen.",
         "update_yes": "Selbst aktualisieren", "update_no": "Nie",
-        "update_available": "Version {version} ist verfügbar. Zum Installieren:",
+        "update_available": "Version {version} ist verfügbar.", "update_command": "Zum Installieren:",
+        "update_now": "Jetzt aktualisieren", "update_retry": "Erneut versuchen",
         "update_installing": "Aktualisierung auf {version}: Das Panel startet sich selbst neu.",
         "update_failed": "Aktualisierung auf {version} fehlgeschlagen. Details: {log}",
         "update_done": "Auf {version} aktualisiert.",
@@ -852,8 +855,10 @@ function showUpdate(u) {
       const text = {available: T.update_available, installing: T.update_installing, failed: T.update_failed,
                     done: T.update_done, config: T.update_config}[u.kind] || "";
       html = esc(text.replace("{version}", () => u.version).replace("{log}", () => u.log || ""));
-      if (u.command) html += `<code>${esc(u.command)}</code>`;
-      if (u.kind !== "installing") html += `<div class="actions"><button data-dismiss="${esc(key)}">${esc(T.close)}</button></div>`;
+      if (u.command) html += ` ${esc(T.update_command)}<code>${esc(u.command)}</code>`;
+      if (answerError && u.install) html += `<div class="small">${esc(answerError)}</div>`;
+      const now = u.install ? `<button data-answer="now">${esc(u.kind === "failed" ? T.update_retry : T.update_now)}</button>` : "";
+      if (u.kind !== "installing") html += `<div class="actions"><button data-dismiss="${esc(key)}">${esc(T.close)}</button>${now}</div>`;
     }
   }
   // redrawn only when it changes, so a selection in the command survives the refreshes
@@ -1175,8 +1180,10 @@ def update_mode(state):
 
 
 def update_answer(answer):
-    """Stores the user's answer to the panel's question, "auto" or "off": (HTTP status, text) of the reply. A yes
-    checks at the next round."""
+    """Stores the user's answer to the panel's question, "auto" or "off", or with "now" updates at once:
+    (HTTP status, text) of the reply. A yes checks at the next round."""
+    if answer == "now":
+        return update_now()
     if answer not in ("auto", "off"):
         return "400 Bad Request", "bad request"
     state = read_updates()
@@ -1187,6 +1194,28 @@ def update_answer(answer):
         return "500 Internal Server Error", f"{UPDATES_PATH.replace(os.path.expanduser('~'), '~', 1)}: {error}"
     if answer == "auto":
         _updates["due"] = 0
+    return "200 OK", "ok"
+
+
+def update_now():
+    """The page's Update now, or Try again after a failure: installs the latest release at once, in any mode and
+    past the 6 hours between attempts, with brew in the cask's folder or with git in a clone. Must run in the
+    server's event loop, where the update goes on after the reply."""
+    latest, kind = _updates["latest"], install_kind()
+    if _updates["installing"]:
+        return "200 OK", "ok"  # a second click
+    if kind not in ("brew", "git") or not is_newer(latest, VERSION):
+        return "400 Bad Request", "bad request"
+    state = read_updates()
+    state["attempt"] = {"version": latest, "at": time.time()}
+    try:
+        write_updates(state)
+    except OSError:
+        pass  # asked for: the update runs, the next automatic attempt may come sooner
+    _updates.update(failed="", installing=latest)  # now, so that the next /api already shows it
+    task = asyncio.ensure_future(install_update(latest) if kind == "brew" else pull_update(latest))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
     return "200 OK", "ok"
 
 
@@ -1238,6 +1267,7 @@ async def install_update(version):
     code = -1
     try:
         brew = find_binary(None, "brew")
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)  # missing until the panel first writes to it
         with open(UPDATE_LOG, "w") as log:
             if not brew:
                 log.write(f"brew not found on PATH or in {', '.join(SEARCH_DIRS)}\n")
@@ -1262,6 +1292,48 @@ async def install_update(version):
         _updates["installing"] = ""
         if code:
             _updates["failed"] = version
+
+
+PULL_TIMEOUT = 120
+
+
+async def pull_update(version, folder=None):
+    """Update now in a clone: `git pull --ff-only` in its folder, output in UPDATE_LOG; live() then loads the new
+    code at the next refresh. A failure, a non-zero exit or PULL_TIMEOUT, shows Could not update."""
+    _updates.update(failed="", installing=version)
+    folder = folder or os.path.dirname(os.path.realpath(__file__))
+    code = -1
+    try:
+        git = find_binary(None, "git")
+        os.makedirs(os.path.dirname(UPDATE_LOG), exist_ok=True)
+        with open(UPDATE_LOG, "w") as log:
+            if not git:
+                log.write(f"git not found on PATH or in {', '.join(SEARCH_DIRS)}\n")
+                return
+            proc = await asyncio.create_subprocess_exec(
+                git, "-C", folder, "pull", "--ff-only", env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+                stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log)
+        try:
+            code = await asyncio.wait_for(proc.wait(), PULL_TIMEOUT)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            log_update(f"stopped after {PULL_TIMEOUT} seconds")
+    except OSError as error:
+        log_update(f"could not run the update: {error}")
+    finally:
+        _updates["installing"] = ""
+        if code:
+            _updates["failed"] = version
+        else:
+            # said now, and not again at the next start
+            _updates["notice"] = version
+            state = read_updates()
+            state["seen"] = version
+            try:
+                write_updates(state)
+            except OSError:
+                pass
 
 
 async def update_tick(now):
@@ -1320,14 +1392,16 @@ def update_banner():
     mode = update_mode(read_updates())
     if mode == "ask":
         return {"kind": "ask"}
+    # with brew or a clone, a button updates; anywhere else, the page links the release
+    can_install = install_kind() in ("brew", "git")
     if mode != "off" and _updates["failed"]:
         return {"kind": "failed", "version": _updates["failed"],
-                "log": UPDATE_LOG.replace(os.path.expanduser("~"), "~", 1)}
+                "log": UPDATE_LOG.replace(os.path.expanduser("~"), "~", 1), "install": can_install}
     if mode != "off" and is_newer(_updates["latest"], VERSION):
-        folder = os.path.dirname(os.path.realpath(__file__))
-        command = {"brew": f"brew upgrade --cask {CASK}", "git": f"git -C {shlex.quote(folder)} pull"}.get(
-            install_kind(), f"https://github.com/{REPO}/releases/latest")
-        return {"kind": "available", "version": _updates["latest"], "command": command}
+        if can_install:
+            return {"kind": "available", "version": _updates["latest"], "install": True}
+        return {"kind": "available", "version": _updates["latest"],
+                "command": f"https://github.com/{REPO}/releases/latest"}
     if _updates["notice"]:
         return {"kind": "done", "version": _updates["notice"]}
     return None

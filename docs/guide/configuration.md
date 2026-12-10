@@ -54,8 +54,8 @@ asked:
 
 | Value | What the panel does |
 |---|---|
-| `"auto"` | Asks GitHub for the latest release every 6 hours. With Homebrew it runs `brew update` and `brew upgrade --cask iterm-claude-sidebar`, then iTerm2 starts it again; with a clone it shows the `git pull` to run |
-| `"notify"` | Asks GitHub every 6 hours and shows the version and the command to run |
+| `"auto"` | Asks GitHub for the latest release every 6 hours. With Homebrew it runs `brew update` and `brew upgrade --cask iterm-claude-sidebar`, then iTerm2 starts it again; with a clone it shows the version with an **Update now** button |
+| `"notify"` | Asks GitHub every 6 hours and shows the version with an **Update now** button |
 | `"off"` | Never asks GitHub |
 
 Any other value counts as `"off"`, and the panel says so until you fix it. While the config file has an error,
@@ -65,3 +65,7 @@ The first check comes a minute after the script starts, or 6 hours after the las
 GitHub does not answer, the next try is 10 minutes later. An upgrade is tried at most once every 6 hours, also
 across restarts, and stopped after 30 minutes; its output goes to `~/.cache/claude-sidebar/update.log`. After it
 the panel says **Updated to …** once. **Close** hides an update line for that version.
+
+**Update now**, and **Try again** after a failure, install the latest release at once, whatever the mode and the
+6 hours between attempts: with Homebrew as above, with a clone `git pull --ff-only`, after which the panel loads
+the new code by itself. Installed another way, the panel links the release instead.

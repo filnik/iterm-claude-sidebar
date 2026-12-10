@@ -96,6 +96,12 @@ the link now points to. During the panel's own update it ignores the signal, and
 older than 0.3.1 does not handle `SIGUSR1` and stops, as with the `SIGTERM` the postflight sent before. The page
 in the Toolbelt follows the new address by itself: iTerm2 loads the URL the new start registers.
 
+The page's **Update now** (on an `available` line) and **Try again** (on a `failed` one) POST `/updates/now`:
+`update_now()` records the attempt and runs `install_update()`, or `pull_update()` in a clone, as a task of the
+server's loop, past the 6 hours between attempts. `pull_update()` runs `git pull --ff-only` with
+`GIT_TERMINAL_PROMPT=0` for at most 2 minutes; live reload then loads the new code. The line has `install: true`
+only with brew or a clone; elsewhere it carries the release URL as `command`.
+
 `/api` returns `{"rows": <the cards or an error>, "update": <the update line>}`; the page handles a server
 started before the update line, which returns the cards alone. `/updates/` needs the same POST, header and Origin
 as `/activate`.
